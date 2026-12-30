@@ -1,0 +1,28 @@
+/// `PICTURE=FILE target/freeflow_pictures --scene session --theme dark --size 1024x700 --snap a.png`. FILE has the text of
+/// `picture` in a `view.whole`. See pictures.py.
+namespace freeflow_pictures
+
+pub struct Shown { pub app: happ_draw.App }
+
+impl ui.App<happ_draw.Msg> for Shown {
+    fn draw(s: Shown, mut v: ui.View<happ_draw.Msg>) { happ_draw.draw(s.app, mut v) }
+    fn on(mut s: Shown, msg: happ_draw.Msg, mut cmds: ui.Cmds<happ_draw.Msg>) { s.app.on(msg.clone(), mut cmds) }
+}
+
+priv const SCENES: [str; 1] = ["session"]
+
+priv fn read() -> happ.Picture needs { std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text(std.sys.Env.var("PICTURE") ?? "") catch { _ => "" }
+    happ.Picture.decode(text) catch { std.Malformed { .. } => { let p = happ.Picture.new(); p.say(1, 7, "PICTURE is not the text of a picture"); p } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        hero.capture.command_themed<Shown, happ_draw.Msg>("Freeflow", SCENES, { _ => hero.capture.Size { width: 1240, height: 820 } }, { s => .Some(s.app.rt.dark) }) { o =>
+            let t = if o.dark { hero.theme.Theme.dark() } else { hero.theme.Theme.light() }
+            let a = happ_draw.App.over(read(), std.sys.Clock.wall().ns / 1000000, t)
+            a.inset = ui.Insets {}
+            Shown { app: move a }
+        }
+    }
+}

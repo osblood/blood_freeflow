@@ -1,15 +1,19 @@
-# One component at the side, and the rest beside it. A place is `side` or `main`. When nobody said which, the first of
-# several stands at the side.
+# One component at the side, and the rest beside it. A place is `side` or `main`. When nobody said which, the first that
+# has a narrow form stands at the side, and else the first of several.
 view main "Sidebar"
 
 use blood_freeflow.session
 
 let all = ui.inside
 let named = all.filter(c, c.place == "side")
-let side = size(named) > 0 ? named : size(all) > 1 ? all.filter(c, c.place != "main").slice(0, 1) : []
+let loose = all.filter(c, c.place != "main")
+let narrow = loose.filter(c, c.?forms.orValue([]).exists(f, f == "column" || f == "card" || f == "row"))
+let side = size(named) > 0 ? named : size(all) > 1 ? (narrow + loose).slice(0, 1) : []
 let main = all.filter(c, !side.exists(s, s.id == c.id))
 let edge = ui.width < 1200 ? 4 : 6
-let wide = ui.width < 1200 ? 280 : 340
+# One that only has a page needs more room than one that is made to be narrow.
+let small = side.all(c, narrow.exists(n, n.id == c.id))
+let wide = small ? (ui.width < 1200 ? 280 : 340) : int(math.least(520.0, ui.width * 0.38))
 # Too narrow for a side: then it stands on top.
 let slim = ui.width < 720 || size(main) == 0
 

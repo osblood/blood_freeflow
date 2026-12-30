@@ -43,6 +43,8 @@ test "free: what nobody put anywhere gets a good place" { provide { Inside } {
 
 test "rows go by their number, and the sidebar has one at the side" { provide { Inside } {
     assert stands("rows", "[{id=\"a\", place=\"2\"}, {id=\"b\", place=\"\"}, {id=\"c\", place=\"1\"}]") == "c   fill |a   fill |b   fill "
-    assert stands("sidebar", "[{id=\"a\", place=\"\"}, {id=\"b\", place=\"side\"}, {id=\"c\", place=\"\"}]") == "b   340 fill|a   fill |c   fill "
-    assert stands("sidebar", "[{id=\"a\", place=\"\"}, {id=\"b\", place=\"\"}]") == "a   340 fill|b   fill fill"
+    assert stands("sidebar", "[{id=\"a\", place=\"\"}, {id=\"b\", place=\"side\"}, {id=\"c\", place=\"\"}]") == "b   471 fill|a   fill |c   fill "
+    assert stands("sidebar", "[{id=\"a\", place=\"\"}, {id=\"b\", place=\"\"}]") == "a   471 fill|b   fill fill"
+    // One that can be narrow goes to the side by itself.
+    assert stands("sidebar", "[{id=\"a\", place=\"\", forms=[\"page\"]}, {id=\"b\", place=\"\", forms=[\"page\", \"column\"]}]") == "b   340 fill|a   fill fill"
 } }
