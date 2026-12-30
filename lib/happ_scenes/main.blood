@@ -9,7 +9,8 @@ impl ui.App<happ_draw.Msg> for Shown {
 }
 
 /// `three`: at rest. `near`: the pointer on one. `drag`: one is carried. `menu`, `dialog`: what lies over the page. `missing`: one is not there.
-priv const SCENES: [str; 6] = ["three", "near", "drag", "menu", "dialog", "missing"]
+/// `happ`: only the happ of the folder that HAPP names, with no service that answers.
+priv const SCENES: [str; 7] = ["three", "near", "drag", "menu", "dialog", "missing", "happ"]
 
 /// Thursday, half past two.
 priv const NOW: i64 = 1798727400000
@@ -112,7 +113,7 @@ priv fn settle(mut h: hero.scene.Harness<Shown, happ_draw.Msg>, mut s: happ.Stag
     }
 }
 
-priv fn scene(o: hero.capture.Options) -> Shown needs { std.sys.Fs, std.sys.Stdio } {
+priv fn scene(o: hero.capture.Options) -> Shown needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let size = o.size ?? hero.capture.Size { width: 1240, height: 820 }
     let s = happ.Stage.new(NOW)
     s.session = "test"
@@ -123,13 +124,20 @@ priv fn scene(o: hero.capture.Options) -> Shown needs { std.sys.Fs, std.sys.Stdi
     let inside: Map<str, Vec<str>> = Map.new()
     inside.insert("top", ["jobs", "load", "note"])
     s.tree("top", inside)
+    if o.scene == "happ" {
+        let f = happ.open_folder(std.sys.Env.var("HAPP") ?? "") catch { e => { std.sys.Stdio.eprintln("HAPP names no folder with a happ"); part("view main \"T\"\nText \"No happ\"", "") } }
+        s.put("top", move f, "test", "", "", "")
+        s.tree("top", Map.new())
+        let _ = s.picture()
+        for (_, w) in s.wants() { if w is .Call { id, .. } { s.reply(id, .Err("no service in a picture")) } }
+    }
     let seen = happ.Picture.decode(s.picture().encode()) ?? happ.Picture.new()
     let a = happ_draw.App.over(seen.clone(), NOW, hero.theme.Theme.skin(if o.dark { .Dark } else { .Light }, .Violet))
     a.inset = ui.Insets {}
     let h = hero.scene.Harness.open<Shown, happ_draw.Msg>(Shown { app: move a }, size.width.to_f32(), size.height.to_f32(), o.dark)
     settle(mut h, mut s, mut seen)
     let on = match o.scene { "near" | "drag" => "Load", "menu" => "Sort", "dialog" => "New", _ => "" }
-    if at(h, on) is .Some(r) {
+    if on != "" && at(h, on) is .Some(r) {
         let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
         h.input(.Move { x, y })
         if on == "Sort" || on == "New" { h.input(.Down { x, y }); h.input(.Up { x, y }) }

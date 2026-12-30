@@ -330,13 +330,13 @@ component SearchSelect(options: [{key: string}] = [], multi: bool = true, total:
                         emit change(value=[])
                         set value = []
 
-component SecretInput(placeholder: string = "", label: string = "Secret value", show: bool = true)
+component SecretInput(placeholder: string = "", label: string = "Secret value", show: bool = true, focus: bool = false)
     bind value: string = ""
     event change(value: string)
     event enter(value: string)
     state shown: bool = false
     Row gap=1 align=center width="fill"
-        TextInput value<=>value type=(shown ? "text" : "password") placeholder=placeholder label=label fill=true
+        TextInput value<=>value type=(shown ? "text" : "password") placeholder=placeholder label=label fill=true focus=focus
             on input: emit change(value=value)
             on enter: emit enter(value=value)
         if show

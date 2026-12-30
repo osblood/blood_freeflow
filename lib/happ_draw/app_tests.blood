@@ -494,7 +494,7 @@ test "a page with a table of 500 rows is quick to type in" {
         let t = std.sys.Clock.now()
         for i in 0..10 { a.on(.Type { act, text: "x$i", hush: false }, mut cmds) }
         let each = (std.sys.Clock.now() - t) / 10000000
-        // Milliseconds for a key.
-        assert each < 20u64
+        // Milliseconds for a key: about 2, and 50 in a build that checks everything.
+        assert each < 250u64
     }
 }

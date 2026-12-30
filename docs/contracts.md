@@ -190,7 +190,7 @@ By the window, later. These are there too:
 | Asked | Is |
 |---|---|
 | `bg`, `color` and `border` take a color of one's own | `#rgb`, `#rrggbb` and `#rrggbbaa`, the same by day and by night |
-| `focus=true` on a field of a page | `App.focus`, see above. Only of the happ of the window: a component in a session takes no keys away |
+| `focus=true` on a field of a page, also on `SecretInput` | `App.focus`, see above. Only of the happ of the window: a component in a session takes no keys away |
 | `Inside` with an id that is only shown later | draws nothing until `App.show` |
 | a `Button` with `full=true` | as wide as the column by itself |
 
