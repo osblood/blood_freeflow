@@ -66,4 +66,4 @@ The window does by itself what cannot wait for the way to the Hero and back: it 
 | calls and live changes | `rpcbin` |
 | keeping spaces and sessions | `store`: rows in SQLite |
 
-`happ` is the engine of the Blood Navigator. It moves to `blood_lib` as these two halves. The Navigator uses both in one program.
+`happ` is a copy of the engine of the Blood Navigator, in this repo and in two halves. Freeflow changes its copy freely. The Navigator and `blood_lib` stay as they are.
