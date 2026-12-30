@@ -194,6 +194,15 @@ By the window, later. These are there too:
 | `Inside` with an id that is only shown later | draws nothing until `App.show` |
 | a `Button` with `full=true` | as wide as the column by itself |
 
+By the window, still open:
+
+| Asked | Why |
+|---|---|
+| `Inside` with `height="fill"` tells the size that it has | it tells the height of the whole page, so the end of a view lies under the edge. The window gives a number |
+| `Stage.words` of closing a dialog or a palette says that, or it is no step | the step is called "off", and that is what the list of earlier sessions shows |
+| a `Button` is as wide as its text needs, also at a part of a point | "Add" becomes "A..." or "Ad" at some places |
+| `label=` on a `Row` or `Box` that can be pressed is its name for a screen reader, also when there are texts in it | the texts are its name |
+
 ## The window is a happ too
 
 The screens of `hfreeflow_ui` are hview, in `ui/happ/`. The window runs them itself, and `Inside "session"` is where the picture of the Hero goes. So there is one way to draw. What these screens ask of the service `here` is answered by the window: what is installed, signing in, the list of Heroes, links.
