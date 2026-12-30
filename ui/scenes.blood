@@ -145,7 +145,7 @@ priv fn made_up(s: str, domain: str, method: str, params: str) -> std.Result<str
             _ => "{\"signed\":true,\"name\":\"Ann de Wit\",\"key\":\"k1\",\"newly\":false,\"last\":\"k1\",\"people\":[]}"
         })
         "person.make" => .Ok("{\"words\":\"these are twelve made up words that open nothing for nobody ever\",\"why\":\"\"}")
-        "person.files" => .Ok(if s == "file" { "[{\"file\":\"a\",\"name\":\"Key D75D 69A5\",\"here\":false},{\"file\":\"b\",\"name\":\"Ann\",\"here\":true}]" } else { "[]" })
+        "person.files" => .Ok(if s == "file" { "[{\"file\":\"a\",\"name\":\"Key A1B2 C3D4\",\"here\":false},{\"file\":\"b\",\"name\":\"Ann\",\"here\":true}]" } else { "[]" })
         "person.enter" => no("That is not your password")
         "heroes.list" | "heroes.ledger" => .Ok(if s == "home_empty" { "{\"heroes\":[],\"ledger\":\"\"}" } else {
             "{\"heroes\":[${hero_row("a", "The Office", "")},${hero_row("own", "This computer", "")},${hero_row("n", "Studio", "")},${hero_row("w", "Attic", "")},${hero_row("r", "Lab of Bo", "")}],\"ledger\":\"${if s == "home_ledger" { "The ledger does not answer" } else { "" }}\"}"

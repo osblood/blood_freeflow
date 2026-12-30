@@ -51,7 +51,7 @@ pub fn people() -> std.Result<Vec<Person>, Fault> needs { Router } {
 /// The router calls a key that came from a file `imported` and the whole key: that is no name.
 priv fn key_name(label: str, key: str) -> str { if label == "" || label.lower() == "imported ${key.lower()}" { short_key(key) } else { label.clone() } }
 
-/// A key as people can compare it: `Key D75D 69A5`.
+/// A key as people can compare it: `Key A1B2 C3D4`.
 priv fn short_key(key: str) -> str { let k = key.upper(); if k.len() < 8 { "Key $k" } else { "Key ${k[0..4]} ${k[4..8]}" } }
 
 /// What is wrong with a password that is chosen now, "" when it is good.

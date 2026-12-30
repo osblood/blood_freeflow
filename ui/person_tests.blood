@@ -8,7 +8,7 @@ priv layer Router.Keys(seen: std.sync.Mutex<Vec<str>>, device: bool): Router {
         match method {
             "master_list" => .Ok("[{\"id\":\"AB\",\"public_fingerprint\":\"4E5F60\",\"status\":\"active\",\"label\":\"Ann\",\"unlocked\":false},{\"id\":\"CD\",\"public_fingerprint\":\"5f607182\",\"status\":\"pending_purge\",\"label\":\"Old\",\"unlocked\":false}]")
             "master_create_mnemonic" => .Ok("{\"id\":\"AB\",\"mnemonic\":\"a b c d e f g h i j k l\"}")
-            "master_import_list" => .Ok("[\"4e5f60.hero-master\",\"D75D69A59DE650F16D389712ACD1BF4EF7905ACF.hero-master\",\"mine.hero-master\"]")
+            "master_import_list" => .Ok("[\"4e5f60.hero-master\",\"A1B2C3D4E5F60718293A4B5C6D7E8F9012345678.hero-master\",\"mine.hero-master\"]")
             "master_import_mnemonic" => if params.contains("zebra") { .Err(Fault { kind: .Other, text: "invalid mnemonic: checksum" }) } else { .Ok("\"AB\"") }
             "master_import_file" => if params.contains("the right one") { .Ok("\"ab\"") } else { bad }
             "master_unlock" => if params.contains("the right one") { .Ok("true") } else { bad }
@@ -73,7 +73,7 @@ priv fn with_files(log: view std.sync.Mutex<Vec<str>>) -> std.Result<Vec<KeyFile
 
 test "a key file has a name for people, and one that is here already comes last" {
     let log = std.sync.Mutex.new<Vec<str>>([])
-    assert with_files(log) is .Ok(all) && [f.name.clone() for f in all] == ["Key D75D 69A5", "mine.hero-master", "Ann"] && [f.here for f in all] == [false, false, true]
+    assert with_files(log) is .Ok(all) && [f.name.clone() for f in all] == ["Key A1B2 C3D4", "mine.hero-master", "Ann"] && [f.here for f in all] == [false, false, true]
     let _ = std.sync.Mutex.into_inner(move log)
 }
 
