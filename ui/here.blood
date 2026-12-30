@@ -17,6 +17,10 @@ pub struct Mind {
     pub book: Vec<str> = []
     pub main: str = ""
     pub book_why: str = ""
+    /// Goes up when the person does not want to wait for the next try.
+    pub hurry: u64 = 0
+    /// Something that went wrong without a press, for the person to read.
+    pub note: str = ""
     /// A link that waits until somebody signed in.
     pub link: str = ""
 }
@@ -75,6 +79,7 @@ pub fn answer_here(mind: view std.sync.Mutex<Mind>, domain: str, method: str, pa
         "links" => links_answer(mind, method, asked(params))
         "space" | "session" => {
             if method == "at" { return .Ok(std.json.encode(spaces_at(asked(params).hero, own_of(mind), remotes().unwrap_or([])))) }
+            if method == "again" { mind.with { mut m => m.hurry += 1 }; return yes() }
             if method == "arrange" { return arrange(own_of(mind), asked(params)) }
             let .Some((key, rest)) = without_hero(params) else { return no("This does not say on which Hero") }
             at_hero(key, own_of(mind), domain, method, rest)
@@ -161,8 +166,9 @@ priv fn signed_in(mind: view std.sync.Mutex<Mind>, who: Person) needs { std.sys.
     mind.with { mut m =>
         m.who = .Some(who.clone())
         m.kept.last = who.key.clone()
-        // The next time it only asks who it is: nothing is lost when this cannot be written.
-        let _ = write_kept(m.here.kept, m.kept)
+        // The next time it only asks who it is: nothing else is lost when this cannot be written.
+        let why = write_kept(m.here.kept, m.kept)
+        if why != "" { m.note = "Freeflow cannot remember who you are for the next time: $why" }
     }
 }
 
@@ -242,7 +248,7 @@ priv fn install_on(node: str) -> std.Result<str, Fault> needs { Router, std.sys.
             .Err(f) => { silent += 1; if silent > 20 { return .Err(f) } }
             .Ok(x) => {
                 silent = 0
-                let j = std.json.decode<JobRow>(x) catch { std.json.Bad { .. } => JobRow {} }
+                let j = std.json.decode<JobRow>(x) catch { std.json.Bad { .. } => return no("The Hero gave an answer that cannot be read. It may be installing: look again later") }
                 if j.phase == "done" { return yes() }
                 if j.phase == "error" { return no(if j.error == "" { "It could not be installed" } else { j.error }) }
             }

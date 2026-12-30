@@ -17,7 +17,7 @@ state find: string = ""
 state fault: string = ""
 state looks: bool = false
 
-query offered = here.space.space_services(hero=hero)
+query offered = here.space.space_service_offers(hero=hero)
 
 action make() = call here.space.space_make(hero=hero, req={name=name.trim(), description=description.trim(), services=services, theme={icon=icon, color=color}})
     on ok: begin(space=result.sid, called=result.name)
@@ -31,12 +31,16 @@ action begin(space: string, called: string) = call here.session.session_begin(he
         go session(hero=hero, title=title, space=space, name=called, sid=result.sid)
     on err: set fault = err.message
 
+# What a person looks for is what a service shows: Processes, Planner. A service that is not there now has only its name:
 # `hero_doc_generator` is Doc generator.
 fn words(s: string) -> string = cel.bind(w, (s.startsWith("hero_") ? s.substring(5) : s).replace("_", " "), w.substring(0, 1).upperAscii() + w.substring(1))
 let icons = ["sparkles", "house", "briefcase", "users", "heart", "book_open", "calendar", "chart_line", "folder", "message_circle", "rocket", "star", "headphones", "wallet", "server", "globe"]
 let colors = ["", "#d9774a", "#c2577a", "#8a63d2", "#4f7fd9", "#2f9e8f", "#5b9a4c", "#c79a2b", "#7d7a75"]
 let all = offered.?value.orValue([])
-let hits = all.filter(s, find.trim() == "" || words(s).lowerAscii().contains(find.trim().lowerAscii()) || s.contains(find.trim().lowerAscii()))
+fn shows(o: any) -> string = size(o.components) > 0 ? o.components.join(", ") : o.title != "" ? o.title : words(o.name)
+let word = find.trim().lowerAscii()
+let mine = services.map(n, all.filter(o, o.name == n).first().orValue({name=n, title="", components=[]}))
+let hits = all.filter(o, !(o.name in services) && (word == "" || (o.name + " " + o.title + " " + shows(o)).lowerAscii().contains(word)))
 let busy = make.running || change.running || begin.running
 
 Sheet width=560 back=(sid == "" ? "Your Heroes" : "Back")
@@ -58,8 +62,8 @@ Sheet width=560 back=(sid == "" ? "Your Heroes" : "Back")
                             Icon i size=19 tone=(icon == i || (icon == "" && i == "sparkles") ? "accent" : "mut")
             Field "Color"
                 Row gap=2 wrap=true width="fill" align=center
-                    for c in colors key c max 30
-                        Box width=34 height=34 radius=17 border=(color == c ? "accent" : "false") align=center justify=center label=(c == "" ? "The usual color" : c)
+                    for n, c in colors key c max 30
+                        Box width=34 height=34 radius=17 border=(color == c ? "accent" : "false") align=center justify=center label=["The usual color", "Orange", "Pink", "Purple", "Blue", "Sea green", "Green", "Gold", "Gray"][n]
                             on click: set color = c
                             Box width=24 height=24 radius=12 bg=(c == "" ? "solid_accent" : c)
     Column gap=6 width="fill"
@@ -71,19 +75,19 @@ Sheet width=560 back=(sid == "" ? "Your Heroes" : "Back")
             Column gap=3 width="fill"
                 if size(services) > 0
                     Row gap=1.5 wrap=true width="fill"
-                        for s in services key s max 60
-                            Chip words(s) on=true
-                                on click: set services = services.filter(x, x != s)
+                        for o in mine key o.name max 60
+                            Works shows(o) by=o.title on=true
+                                on click: set services = services.filter(x, x != o.name)
                 if size(all) > 10
                     TextInput value<=>find placeholder=("Find one of " + string(size(all))) label="Find a service" width="fill"
                 Row gap=1.5 wrap=true width="fill"
-                    for s in hits.filter(x, !(x in services)) key s max 24
-                        Chip words(s)
+                    for o in hits key o.name max 6
+                        Works shows(o) by=o.title
                             on click
-                                set services = services + [s]
+                                set services = services + [o.name]
                                 set find = ""
-                if size(hits.filter(x, !(x in services))) > 24
-                    Text (string(size(hits.filter(x, !(x in services))) - 24) + " more: type a part of the name") size=13 tone=mut
+                if size(hits) > 6
+                    Text (string(size(hits) - 6) + " more: type a part of the name") size=13 tone=mut
                 if offered.?error.?message.orValue("") != ""
                     Fault offered.error.message
         Fault fault
@@ -92,6 +96,17 @@ Sheet width=560 back=(sid == "" ? "Your Heroes" : "Back")
                 set fault = ""
                 if sid == "": make()
                 if sid != "": change()
+
+# Something that a space can work with: what it shows, and small beside it which service that is.
+component Works(title: string, by: string = "", on: bool = false)
+    event click()
+    Row gap=2 pad_x=3.5 pad_y=2 radius=18 bg=(on ? "soft" : "clear") border=(on ? "false" : "true") hover_bg="hover" align=center label=title
+        on click: emit click()
+        Text title size=14 weight=medium nowrap=true
+        if by != "" && by != title
+            Text by size=12.5 tone=(on ? "accent" : "mut") nowrap=true
+        if on
+            Icon "x" size=14 tone=mut
 "##
 
 /// The sessions of a person in a space, the last one first.
@@ -129,7 +144,7 @@ Sheet width=560 back="Your Heroes"
     elif size(all) > 0
         Column width="fill" surface=card pad_x=2 pad_y=2 gap=0
             for s in all key s.sid max 200
-                Row gap=3 pad_x=3.5 pad_y=3 radius=14 hover_bg="hover" align=center width="fill" label=("Go on with " + s.last)
+                Row gap=3 pad_x=3.5 pad_y=3 radius=14 hover_bg="hover" align=center width="fill" label=("Go on: " + (s.last == "" ? "just opened" : s.last) + (s.steps == 1 ? ", 1 step" : ", " + string(s.steps) + " steps"))
                     on click: go session(hero=hero, title=title, space=space, name=name, sid=s.sid)
                     Column gap=0.5 fill=true
                         Text (s.last == "" ? "Just opened" : s.last) size=15 weight=medium nowrap=true

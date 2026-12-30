@@ -5,7 +5,7 @@ CONTRACT = blood_freeflow
 
 ##@ The window (ui/)
 UI_HOME ?= $(HOME)/.local/blood-ui
-.PHONY: app app-run install-app
+.PHONY: app app-run app-test install-app
 app: libs ## The window, in target/hfreeflow_ui
 	@mkdir -p target
 	@$(BLOOD_LIB)/scripts/build_window.py freeflow_ui.main target/hfreeflow_ui.new && mv -f target/hfreeflow_ui.new target/hfreeflow_ui
@@ -15,6 +15,9 @@ install-app: app ## Build the window and put it in ~/hero/bin, as hfreeflow_ui
 
 app-run: app ## Build it and open it. The server must run: make run
 	@target/hfreeflow_ui
+
+app-test: app ## The window on the service that runs here, about a minute: make app-test PICTURES=<folder>
+	@ui/test/window_test.py target/hfreeflow_ui $(PICTURES)
 
 # `make install` puts both there, as soon as there is a window.
 ifneq ($(wildcard ui/package.blood),)

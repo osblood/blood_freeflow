@@ -17,7 +17,8 @@ pub fn main() -> u8 {
         }
         if command_line.standard(command_line.About { name: "hfreeflow_ui", version: VERSION, line: "Your spaces, on your own Heroes", own: MORE, serves: false, window: true }, args) is .Some(code) { return code }
         let here = here_of_env()
-        let mind = Mind { here: here.clone(), kept: read_kept(here.kept) }
+        let (kept, note) = read_kept(here.kept)
+        let mind = Mind { here: here.clone(), kept: move kept, note }
         for a in args { if a.lower().starts_with("freeflow:") { mind.link = a.clone() } }
         if args.contains("--debug") && word_after(args, "--as") is .Some(key) { mind.trial = true; mind.who = .Some(Person { key: key.lower(), name: "Test" }) }
         let dark = if args.contains("--light") { false } else { args.contains("--dark") || is_dark() }

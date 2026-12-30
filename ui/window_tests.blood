@@ -19,5 +19,11 @@ test "a link that leads nowhere says why" {
 }
 
 test "what stops for a while goes on, and what is gone is over" {
-    for (k, over) in [(Trouble.NoAnswer, false), (.NoRouter, false), (.NoService, false), (.Unknown, false), (.Refused, true), (.Other, true), (.TooOld, true)] { let (line, o) = line_of(Fault { kind: k, text: "x" }); assert o == over && line != "" }
+    for (k, over) in [(Trouble.NoAnswer, false), (.NoRouter, false), (.NoService, false), (.Unknown, false), (.Refused, true), (.Other, true), (.TooOld, true)] { let s = word_for(Fault { kind: k, text: "x" }); assert s.over == over && s.line != "" && over == (s.help == "") }
+}
+
+test "the last size of each place is kept, to say it again" {
+    let sizes: Vec<happ.Deed> = []
+    for d in [happ.Deed.Size { key: 0, w: 900, h: 600 }, happ.Deed.Size { key: 7, w: 300, h: 200 }, happ.Deed.Menu { key: 3, open: true }, happ.Deed.Size { key: 0, w: 700, h: 600 }] { keep_size(mut sizes, d) }
+    assert sizes == [happ.Deed.Size { key: 7, w: 300, h: 200 }, happ.Deed.Size { key: 0, w: 700, h: 600 }]
 }

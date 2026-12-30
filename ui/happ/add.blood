@@ -14,7 +14,7 @@ query known = here.heroes.known(find=find)
 action add(text: string, title: string) = call here.heroes.add(text=text, title=title)
     on ok
         set text = ""
-        if result.ledger != "": toast warning (result.title + " is in your list on this computer. It is not on the ledger yet: " + result.ledger)
+        if result.ledger != "": toast warning ("Added " + result.title + ", for this computer only. " + result.ledger)
         if result.ledger == "": toast success (result.title + " is in your list")
         go back
     on err: set fault = err.message
@@ -39,7 +39,7 @@ Sheet width=560 back="Your Heroes"
                     add(text=text, title=name)
     if known.?value.?total.orValue(0) > 0
         Column gap=3 width="fill"
-            Text "On this computer already" size=18 weight=bold
+            Text "Heroes that this computer knows" size=18 weight=bold
             if known.value.total > 8
                 TextInput value<=>find placeholder=("Find one of " + string(known.value.total)) label="Find a Hero" width="fill"
             Column width="fill" surface=card pad_x=2 pad_y=2 gap=0

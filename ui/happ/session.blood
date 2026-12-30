@@ -15,17 +15,34 @@ state can_back: bool = false
 state can_forward: bool = false
 state differs: bool = false
 state away: string = ""
+state help: string = ""
+# The picture was there, and stays while the Hero is away.
+state drawn: bool = false
+state slow: bool = false
 state over: string = ""
+# The program failed in this session twice, and it is not opened by itself any more.
+state crashed: bool = false
+state older: bool = false
+# Goes up when the session is opened anew.
+state round: int = 0
 state adds: bool = false
 
-stream live = here.session.watch(hero=hero, sid=sid)
+stream live = here.session.watch(hero=hero, sid=sid, round=round)
     on moved
         set can_back = data.back
         set can_forward = data.forward
         set differs = data.differs
-    on away: set away = data.line
-    on here: set away = ""
-    on over: set over = data.why
+    on away
+        set away = data.line.replace("{hero}", title)
+        set help = data.help.replace("{hero}", title)
+    on here
+        set away = ""
+        set drawn = true
+    on slow: set slow = true
+    on over
+        set crashed = data.?crashed.orValue(false)
+        set older = data.?back.orValue(false)
+        set over = data.why
 
 query at = here.space.at(hero=hero)
 let mine = at.?value.?spaces.orValue([]).filter(s, s.sid == space).first().orValue({})
@@ -39,6 +56,23 @@ action arrange(to: string) = call here.session.arrange(hero=hero, session=sid, t
 action keep() = call here.session.session_keep(hero=hero, sid=sid)
     on ok: toast success "New sessions of this space begin here now"
     on err: toast danger err.message
+query stopped = here.session.session_read(hero=hero, sid=sid)
+    when crashed
+action reopen(where: string) = call here.session.session_go(hero=hero, req={sid=sid, where=where})
+    on ok
+        set over = ""
+        set crashed = false
+        set away = ""
+        set drawn = false
+        set slow = false
+        set round = round + 1
+    on err: toast danger err.message
+action afresh() = call here.session.session_begin(hero=hero, req={space_sid=space})
+    on ok
+        go main
+        go session(hero=hero, title=title, space=space, name=name, sid=result.sid)
+    on err: toast danger err.message
+action again() = call here.session.again(hero=hero)
 action link(kind: string) = call here.links.make(hero=hero, space=space, name=name, session=sid, text=kind)
     on ok
         copy result
@@ -58,18 +92,20 @@ Column width="fill" height="fill" grow=true gap=0
             Text text.end(title, 28) size=14 tone=mut nowrap=true
         Text text.end(name, 36) size=15 weight=bold nowrap=true
         Spacer width=8
-        Button "Back" icon="arrow_left" icon_only=true tone=quiet size=sm disabled=(!can_back || move.running)
+        Button "Back" icon="arrow_left" icon_only=true tone=quiet size=sm disabled=(!can_back || over != "" || move.running)
             on click: move(where="back")
-        Button "Forward" icon="arrow_right" icon_only=true tone=quiet size=sm disabled=(!can_forward || move.running)
+        Button "Forward" icon="arrow_right" icon_only=true tone=quiet size=sm disabled=(!can_forward || over != "" || move.running)
             on click: move(where="forward")
         Spacer
-        if away != "" && over == ""
-            Row gap=2.5 align=center pad_x=2
+        if away != "" && over == "" && drawn
+            Row gap=2.5 align=center
                 Spinner ""
-                Text away size=13.5 nowrap=true
-        elif over == ""
+                Text (away + ". Trying again…") size=13.5 nowrap=true
+                Button "Try now" size=sm
+                    on click: again()
+        elif over == "" && drawn
             if differs
-                Button "Keep as start" size=sm icon="pin" busy=keep.running disabled=keep.running
+                Button "Keep as start" size=sm icon="pin" tip="New sessions of this space begin like this one" busy=keep.running disabled=keep.running
                     on click: keep()
             MenuButton icon="link" title="Copy link" tone=quiet size=sm
                 menu
@@ -85,30 +121,66 @@ Column width="fill" height="fill" grow=true gap=0
                         on click: arrange(to="blood_freeflow/rows")
                     MenuItem "Sidebar" icon="panel_left"
                         on click: arrange(to="blood_freeflow/sidebar")
-            Button "Add" icon="plus" size=sm tone=primary width=80
+            Button "Add" icon="plus" size=sm tone=primary
                 on click: set adds = true
-    if over != ""
+    if over != "" && crashed
+        Middle width=500
+            Column gap=5 width="fill" align=center
+                Box width=64 height=64 radius=32 bg="soft" align=center justify=center
+                    Icon "circle_alert" size=28 tone=accent
+                Column gap=2 width="fill" align=center
+                    Text "This session stopped" size=22 weight=bold center=true
+                    Text over size=15 line=22 tone=mut center=true
+                Row gap=2 align=center
+                    if older
+                        Button "One step back" icon="arrow_left" tone=primary busy=reopen.running disabled=(reopen.running || afresh.running)
+                            on click: reopen(where="back")
+                    Button "Try again" disabled=(stopped.?value.?now.orValue("") == "" || reopen.running || afresh.running)
+                        on click: reopen(where=stopped.value.now)
+                    Button "New session" tone=quiet busy=afresh.running disabled=(reopen.running || afresh.running)
+                        on click: afresh()
+    elif over != ""
         Middle
             EmptyState over icon="circle_check" action="To your Heroes"
                 on action: go main
     else
-        Inside "session" width="fill" height=(ui.height - 50)
+        Stack width="fill" height="fill" grow=true
+            Inside "session" width="fill" height="fill"
+            if !drawn
+                Column width="fill" height="fill" align=center justify=center
+                    if away != ""
+                        Column width=500 gap=5 align=center
+                            Box width=64 height=64 radius=32 bg="soft" align=center justify=center
+                                Icon "wifi_off" size=28 tone=accent
+                            Column gap=2 width="fill" align=center
+                                Text away size=22 weight=bold center=true
+                                Text help size=15 line=22 tone=mut center=true
+                            Row gap=2 align=center
+                                Button "Try now" tone=primary busy=again.running
+                                    on click: again()
+                                Button "Your Heroes" tone=quiet
+                                    on click: go main
+                    else
+                        Column gap=3 align=center
+                            Spinner ""
+                            Text (slow ? title + " takes longer than usual. It can be busy, or away." : "Opening " + name + "…") size=15 tone=mut center=true
 
-Adding open=adds hero=hero sid=sid space=space bare=bare
+Adding open=adds hero=hero sid=sid space=space bare=bare more=can_back
     on close: set adds = false
     on edit
         set adds = false
         go space(hero=hero, title=title, sid=space, name=mine.name, description=mine.description, services=mine.services, icon=mine.theme.icon, color=mine.theme.color)
 
-component Adding(open: bool, hero: string, sid: string, space: string, bare: bool)
+component Adding(open: bool, hero: string, sid: string, space: string, bare: bool, more: bool)
     event close()
     event edit()
     state find: string = ""
     query offers = here.space.space_offers(hero=hero, sid=space)
         when open
-    action put(is: string, form: string) = call here.session.view_add(hero=hero, req={sid=sid, into="", component={id="", is=is, place="", form=form, state="", inside=[]}})
+    action put(is: string, form: string, name: string) = call here.session.view_add(hero=hero, req={sid=sid, into="", component={id="", is=is, place="", form=form, state="", inside=[]}})
         on ok
             set find = ""
+            if more: toast success ("Added " + name)
             emit close()
         on err: toast danger err.message
     let word = find.trim().lowerAscii()
@@ -129,7 +201,7 @@ component Adding(open: bool, hero: string, sid: string, space: string, bare: boo
             Column gap=0 width="fill"
                 for o in hits key o.is max 100
                     Row gap=3 pad_x=2.5 pad_y=2.5 radius=14 hover_bg="hover" align=center width="fill" label=("Add " + o.title)
-                        on click: put(is=o.is, form="")
+                        on click: put(is=o.is, form="", name=o.title)
                         Box width=38 height=38 radius=12 bg="soft" align=center justify=center
                             Icon (o.icon != "" ? o.icon : "puzzle") size=18 tone=accent
                         Column gap=0.25 fill=true
@@ -138,7 +210,7 @@ component Adding(open: bool, hero: string, sid: string, space: string, bare: boo
                                 Text text.end(o.line, 80) size=13 tone=mut nowrap=true
                         for f in o.forms key f max 4
                             Button named(f) size=sm tone=quiet
-                                on click: put(is=o.is, form=f)
+                                on click: put(is=o.is, form=f, name=o.title)
                 empty
                     if !offers.loading
                         EmptyState (size(all) == 0 ? "Nothing that this space works with has a component" : "Nothing by that name") icon="search"

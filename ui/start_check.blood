@@ -49,7 +49,7 @@ pub fn say(f: Found, r: Repair) -> Say {
             for p in parts { if p.state == "missing" { n += 1 } }
             Say { what: "install", title: if n == 1 { "One thing is missing" } else { "Two things are missing" }, line: "Freeflow reaches your Heroes through two small programs on this computer. It installs what is missing, for you only, and nothing else.", parts, button: "Install" }
         }
-        .Update => Say { what: "update", title: "Hero Router is too old", line: "The one on this computer does not know what Freeflow asks of it. Your key and your Heroes stay as they are.", parts, button: "Update" }
+        .Update => Say { what: "update", title: "One thing is too old", line: "Hero Router on this computer does not know what Freeflow asks of it. Your key and your Heroes stay as they are.", parts, button: "Update" }
         // It is started without asking, so this shows only for a moment.
         _ => Say { what: "busy", title: "Starting Hero", line: "It was not running on this computer", parts }
     }

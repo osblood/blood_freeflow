@@ -40,12 +40,19 @@ pub fn people() -> std.Result<Vec<Person>, Fault> needs { Router } {
     let rows = std.json.decode<Vec<MasterRow>>(text) catch { std.json.Bad { .. } => return .Err(Fault { kind: .Other, text: "The keys on this computer cannot be read" }) }
     let out: Vec<Person> = []
     for r in rows {
+        // `retired` and `pending_purge` are on their way out.
         let st = r.status.lower()
-        if st == "revoked" || st == "retired" || st == "deleted" || st == "archived" || st == "disabled" { continue }
-        out.push(Person { id: r.id.clone(), key: r.public_fingerprint.lower(), name: if r.label.trim() == "" { "Key ${r.public_fingerprint.lower()[0..std.num.min(8, r.public_fingerprint.len())]}" } else { r.label.trim().clone() } })
+        if st != "active" && st != "locked" { continue }
+        out.push(Person { id: r.id.clone(), key: r.public_fingerprint.lower(), name: key_name(r.label.trim(), r.public_fingerprint) })
     }
     .Ok(out)
 }
+
+/// The router calls a key that came from a file `imported` and the whole key: that is no name.
+priv fn key_name(label: str, key: str) -> str { if label == "" || label.lower() == "imported ${key.lower()}" { short_key(key) } else { label.clone() } }
+
+/// A key as people can compare it: `Key D75D 69A5`.
+priv fn short_key(key: str) -> str { let k = key.upper(); if k.len() < 8 { "Key $k" } else { "Key ${k[0..4]} ${k[4..8]}" } }
 
 /// What is wrong with a password that is chosen now, "" when it is good.
 pub fn password_fault(password: str) -> str { if std.text.char_count(password) < LEAST { "Your password needs at least $LEAST characters" } else { "" } }
@@ -67,7 +74,7 @@ pub fn make_key(name: str, password: str, now: i64) -> std.Result<NewKey, str> n
     let bad = password_fault(password)
     if bad != "" { return .Err(bad) }
     let who = name.trim()
-    let text = match router("signing", "master_create_mnemonic", "{\"req\":{\"label\":${j(who)},\"user_ids\":[${j(who)}],\"passphrase\":${j(password)},\"kdf\":$KDF}}") { .Ok(x) => x, .Err(f) => return .Err("Your key could not be made: ${f.text}") }
+    let text = match router("signing", "master_create_mnemonic", "{\"req\":{\"label\":${j(who)},\"user_ids\":[${j(who)}],\"passphrase\":${j(password)},\"kdf\":$KDF}}") { .Ok(x) => x, .Err(f) => return .Err("Your key could not be made: ${f.plain()}") }
     let made = std.json.decode<Made>(text) catch { std.json.Bad { .. } => return .Err("Your key could not be made: the answer cannot be read") }
     let me = match person_of(made.id) { .Ok(p) => p, .Err(why) => return .Err(why) }
     // The words are there only now. So they are shown, whatever else goes wrong.
@@ -78,13 +85,13 @@ pub fn make_key(name: str, password: str, now: i64) -> std.Result<NewKey, str> n
 priv fn person_of(id: str) -> std.Result<Person, str> needs { Router } {
     match people() {
         .Ok(all) => { for p in all { if p.id.lower() == id.lower() { return .Ok(p.clone()) } }; .Err("Your key is not on this computer any more") }
-        .Err(f) => .Err(f.text)
+        .Err(f) => .Err(f.plain())
     }
 }
 
 /// The key of the 12 words, with a new password on this computer.
-pub fn bring_words(name: str, text: str, password: str, now: i64) -> std.Result<Person, str> needs { Router } {
-    let words = words_of(text)
+pub fn bring_words(name: str, typed: str, password: str, now: i64) -> std.Result<Person, str> needs { Router } {
+    let words = words_of(typed)
     let n = words.split(" ").len()
     if words == "" || n != 12 { return .Err(if words == "" { "Type your 12 words first" } else { "These are $n words: a key has 12" }) }
     let bad = password_fault(password)
@@ -96,19 +103,39 @@ pub fn bring_words(name: str, text: str, password: str, now: i64) -> std.Result<
         let low = f.text.lower()
         if low.contains("already exists") { return .Err("This key is on this computer already. Go back and sign in with its password") }
         if low.contains("mnemonic") || low.contains("phrase") || low.contains("checksum") || low.contains("word") { return .Err("These 12 words are no key. Look at each word and their order") }
-        return .Err("Your key could not be brought here: ${f.text}")
+        return .Err("Your key could not be brought here: ${f.plain()}")
     }
     let .Ok(text) = got else { return .Err("Your key could not be brought here") }
     let id = std.json.decode<str>(text) catch { std.json.Bad { .. } => return .Err("Your key is here, but the answer cannot be read. Go back and sign in with its password") }
     match person_of(id) { .Ok(me) => match enter(me, password, now) { .Ok(_) => .Ok(me), .Err(why) => .Err(why) }, .Err(why) => .Err(why) }
 }
 
-/// The key files in the folder of downloads.
-pub fn key_files() -> std.Result<Vec<str>, Fault> needs { Router } {
-    match router("signing", "master_import_list", "{\"req\":{\"dir\":\"\"}}") {
-        .Ok(x) => .Ok(std.json.decode<Vec<str>>(x) catch { std.json.Bad { .. } => [] })
-        .Err(f) => .Err(f)
+/// A key file as a person sees it: whose it is when that key is `here`, else the beginning of the key.
+@derive(std.Json, Eq)
+pub struct KeyFile { pub file: str = "", pub name: str = "", pub here: bool = false }
+
+/// The key files in the folder of downloads, those that are not on this computer yet first.
+pub fn key_files() -> std.Result<Vec<KeyFile>, Fault> needs { Router } {
+    let text = match router("signing", "master_import_list", "{\"req\":{\"dir\":\"\"}}") { .Ok(x) => x, .Err(f) => return .Err(f) }
+    let files = std.json.decode<Vec<str>>(text) catch { std.json.Bad { .. } => return .Err(Fault { kind: .Other, text: "Your downloads cannot be read" }) }
+    let all = match people() { .Ok(p) => p, .Err(f) => return .Err(f) }
+    let fresh: Vec<KeyFile> = []
+    let known: Vec<KeyFile> = []
+    for file in files {
+        let key = file.lower().split(".")[0].clone()
+        let whose = ""
+        for p in all { if p.key == key { whose = p.name.clone() } }
+        if whose != "" { known.push(KeyFile { file: file.clone(), name: whose, here: true }) }
+        else { fresh.push(KeyFile { file: file.clone(), name: if is_print(key) { short_key(key) } else { file.clone() } }) }
     }
+    for k in move known { fresh.push(k) }
+    .Ok(fresh)
+}
+
+/// The 40 letters and digits by which a key is known.
+priv fn is_print(s: str) -> bool {
+    for b in std.bytes.of_str(s) { if std.enc.hex_nibble(b) is .None { return false } }
+    s.len() == 40
 }
 
 /// The key of a file. Its password stays the one that the file was made with.
@@ -118,7 +145,7 @@ pub fn bring_file(file: str, password: str, now: i64) -> std.Result<Person, str>
     if got is .Err(f) {
         if is_wrong_password(f.text) { return .Err("That password does not open this file. It is the one that was chosen when the file was made") }
         if f.text.lower().contains("already exists") { return .Err("This key is on this computer already. Go back and sign in with its password") }
-        return .Err("Your key could not be brought here: ${f.text}")
+        return .Err("Your key could not be brought here: ${f.plain()}")
     }
     let .Ok(text) = got else { return .Err("Your key could not be brought here") }
     let id = std.json.decode<str>(text) catch { std.json.Bad { .. } => return .Err("Your key is here, but the answer cannot be read. Go back and sign in with its password") }
@@ -131,32 +158,39 @@ priv fn is_wrong_password(text: str) -> bool { let low = text.lower(); low.conta
 /// shut again. Nothing stays open.
 pub fn enter(who: Person, password: str, now: i64) -> std.Result<bool, str> needs { Router } {
     if router("signing", "master_unlock", "{\"req\":{\"id\":${j(who.id)},\"passphrase\":${j(password)},\"ttl_secs\":120,\"reason\":\"Sign in to Freeflow\"}}") is .Err(f) {
-        return .Err(if is_wrong_password(f.text) { "That is not your password" } else if f.kind == .NoRouter { "Hero on this computer does not answer" } else { "Your key does not open: ${f.text}" })
+        return .Err(if is_wrong_password(f.text) { "That is not your password" } else { "Your key does not open: ${f.plain()}" })
     }
     let why = ready(who, now)
+    // When this fails the key shuts by itself, two minutes after it was opened.
     let _ = router("signing", "master_lock", "{\"id\":${j(who.id)}}")
     if why == "" { .Ok(true) } else { .Err(why) }
 }
 
-/// The key of this computer that signs for a person, "" when there is none that lasts until `until`.
-pub fn device_key(who: Person, until: i64) -> str needs { Router } {
-    let text = match router("signing", "working_list", "{\"master_id\":${j(who.id)}}") { .Ok(x) => x, .Err(_) => return "" }
-    let rows = std.json.decode<Vec<WorkRow>>(text) catch { std.json.Bad { .. } => return "" }
-    for r in rows { if r.purpose.lower() == "sign" && r.status.lower() == "active" && (r.expires_at == "" || seconds_of(r.expires_at) > until) { return r.subkey_fingerprint.lower() } }
-    ""
+/// The key of this computer that signs for a person, "" when there is none that lasts until `until`. One that this computer made
+/// for a person is filed under `remote:` and their key, one that the Navigator made under the id of the master.
+pub fn device_key(who: Person, until: i64) -> std.Result<str, str> needs { Router } {
+    for master in ["remote:${who.key}", who.id.clone()] {
+        let text = match router("signing", "working_list", "{\"master_id\":${j(master)}}") { .Ok(x) => x, .Err(f) => return .Err(f.plain()) }
+        let rows = std.json.decode<Vec<WorkRow>>(text) catch { std.json.Bad { .. } => return .Err("the keys of this computer cannot be read") }
+        for r in rows { if r.purpose.lower() == "sign" && r.status.lower() == "active" && (r.expires_at == "" || seconds_of(r.expires_at) > until) { return .Ok(r.subkey_fingerprint.lower()) } }
+    }
+    .Ok("")
 }
 
+/// A time that cannot be read is long ago: such a key is not used.
 priv fn seconds_of(iso: str) -> i64 { try { std.time.parse_rfc3339(iso)?.ns / 1000000000 } catch { std.Malformed { .. } => 0 } }
 
 priv fn ready(who: Person, now: i64) -> str needs { Router } {
-    if device_key(who, now + EARLY_DAYS * 86400) != "" { return "" }
     let start = "This computer cannot act for you yet"
-    let certificate = match router("signing", "master_certificate", "{\"id\":${j(who.id)}}") { .Ok(x) => x, .Err(f) => return "$start: ${f.text}" }
-    let text = match router("signing", "working_enroll_remote", "{\"req\":{\"certificate\":$certificate,\"label\":\"\",\"provider\":\"\"}}") { .Ok(x) => x, .Err(f) => return "$start: ${f.text}" }
+    match device_key(who, now + EARLY_DAYS * 86400) { .Ok(k) => if k != "" { return "" }, .Err(why) => return "$start: $why" }
+    let certificate = match router("signing", "master_certificate", "{\"id\":${j(who.id)}}") { .Ok(x) => x, .Err(f) => return "$start: ${f.plain()}" }
+    // The router takes a name once, also when the key of that name is long over: so each has its time in it.
+    let label = "freeflow-${who.key[0..std.num.min(8, who.key.len())]}-$now"
+    let text = match router("signing", "working_enroll_remote", "{\"req\":{\"certificate\":$certificate,\"label\":${j(label)},\"provider\":\"\"}}") { .Ok(x) => x, .Err(f) => return "$start: ${f.plain()}" }
     let made = std.json.decode<Enrolled>(text) catch { std.json.Bad { .. } => return "$start: the answer cannot be read" }
     let until = std.time.format_rfc3339(std.time.Timestamp { ns: (now + DEVICE_DAYS * 86400) * 1000000000 })
-    let text = match router("signing", "working_approve_remote", "{\"req\":{\"master\":${j(who.id)},\"enrollment\":${j(made.enrollment)},\"expires_at\":${j(until)}}}") { .Ok(x) => x, .Err(f) => return "$start: ${f.text}" }
+    let text = match router("signing", "working_approve_remote", "{\"req\":{\"master\":${j(who.id)},\"enrollment\":${j(made.enrollment)},\"expires_at\":${j(until)}}}") { .Ok(x) => x, .Err(f) => return "$start: ${f.plain()}" }
     let good = std.json.decode<Approved>(text) catch { std.json.Bad { .. } => return "$start: the answer cannot be read" }
-    if router("signing", "working_activate_remote", "{\"certificate\":${j(good.certificate)}}") is .Err(f) { return "$start: ${f.text}" }
+    if router("signing", "working_activate_remote", "{\"certificate\":${j(good.certificate)}}") is .Err(f) { return "$start: ${f.plain()}" }
     ""
 }

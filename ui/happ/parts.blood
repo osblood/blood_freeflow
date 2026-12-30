@@ -10,7 +10,7 @@ component Sheet(width: number = 520, back: string = "")
             Column width=width gap=7
                 if back != ""
                     Row width="fill"
-                        Row gap=1.5 pad_x=2.5 pad_y=1.5 radius=10 hover_bg="hover" align=center label=back
+                        Row gap=1.5 pad_y=1.5 align=center label=back
                             on click: emit back()
                             Icon "arrow_left" size=16 tone=mut
                             Text back size=14 tone=mut

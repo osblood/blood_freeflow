@@ -20,15 +20,23 @@ pub struct KeptPerson {
 @derive(std.Json, Eq)
 pub struct KeptHero { pub key: str = "", pub title: str = "" }
 
-pub fn read_kept(dir: str) -> Kept needs { std.sys.Fs } {
-    let text = try { std.sys.Fs.read_text("$dir/kept.json")? } catch { _ => return Kept {} }
-    std.json.decode<Kept>(text) catch {
+/// What is kept, and why not when it cannot be read.
+pub fn read_kept(dir: str) -> (Kept, str) needs { std.sys.Fs } {
+    let path = "$dir/kept.json"
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        // The first time.
+        std.sys.IoError { kind: .NotFound, .. } => return (Kept {}, "")
+        std.sys.IoError { kind, .. } => return (Kept {}, "Your list of Heroes cannot be read: $kind")
+        std.Malformed { .. } => "?"
+    }
+    let k = std.json.decode<Kept>(text) catch {
         std.json.Bad { .. } => {
             // It is put aside, and not written over.
-            std.sys.Fs.rename("$dir/kept.json", "$dir/kept.broken.json") ?? ()
-            Kept {}
+            let aside = try { std.sys.Fs.rename(path, "$dir/kept.broken.json")?; "It is kept as $dir/kept.broken.json" } catch { std.sys.IoError { kind, .. } => "It cannot be put aside: $kind" }
+            return (Kept {}, "The Heroes that you added here cannot be read any more. $aside")
         }
     }
+    (move k, "")
 }
 
 /// "" when it is written.

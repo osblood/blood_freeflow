@@ -10,7 +10,10 @@ The window of Freeflow. It signs a person in, shows their Heroes and spaces, and
 ```
 make app                                        # target/hfreeflow_ui
 blood test freeflow_ui                          # with a computer and a Hero that are made up
-ui/test/window_test.py target/hfreeflow_ui      # on the running service: makes a space test_.. and removes it
+make app-test                                   # the window on the running service, half a minute: makes a space test_.. and removes it
+ui/test/key_test.py target/hfreeflow_ui         # by hand: the sign-in screens with a real key, made and thrown away
 target/hfreeflow_ui --list-scenes               # pictures of every screen, without a window:
 target/hfreeflow_ui --scene home --theme dark --size 1024x700 --snap home.png
 ```
+
+`key_test.py` leaves lines in the audit log of hero_router, and its note of each time the key of this computer was made. It takes away the key itself.

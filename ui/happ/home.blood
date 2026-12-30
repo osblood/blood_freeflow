@@ -72,7 +72,7 @@ component Home(name: string)
                                 Icon "sparkles" size=32 tone=accent
                             Column gap=2 align=center width="fill"
                                 Text "No Heroes yet" size=22 weight=bold center=true
-                                Text "Add the one on this computer, or one that somebody gave you a link to. Your spaces are on it." size=15 tone=mut line=22 center=true
+                                Text "A Hero is a computer that keeps your spaces and works for you. Add the one that runs here, or one that you have a link to." size=15 tone=mut line=22 center=true
                             Button "Add a Hero" tone=primary size=lg icon="plus"
                                 on click: go add
                 for h in heroes key h.key max 60
@@ -190,7 +190,7 @@ component SpaceCard(s: {}, hero: string, title: string)
                         on click: go space(hero=hero, title=title, sid=s.sid, name=s.name, description=s.description, services=s.services, icon=s.theme.icon, color=s.theme.color)
                     MenuItem "Delete" icon="trash" tone="danger"
                         on click: set asks = true
-    Confirm ("Delete " + s.name + "?") open=asks effect="The space and all its sessions go, for everyone in it. What its services keep stays." verb="Delete" tone="danger"
+    Confirm ("Delete " + s.name + "?") open=asks effect="The space and all its sessions go, for everyone in it. What was made in Planner and other services stays." verb="Delete" tone="danger"
         on confirm
             set asks = false
             drop()

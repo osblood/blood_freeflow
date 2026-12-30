@@ -58,21 +58,24 @@ pub fn is_hero_statement(text: str, person: str, hero: str) -> bool {
 @derive(std.Json)
 priv struct Signed { signature_armored: str = "" }
 
+/// Its own words, or in words for a person that it is not there.
+priv fn ledger_says(f: Fault) -> str { if f.kind == .Refused || f.kind == .Other { f.text.clone() } else { "The ledger does not answer" } }
+
 /// Puts a Hero on the record of the person, signed by the key of this computer. "" when it is there, else why it is not yet.
 pub fn write_hero(who: Person, hero: str, remotes: Vec<Remote>, now: i64) -> str needs { Router } {
     let book = match on_ledger(who.key, remotes) { .Ok(b) => b, .Err(why) => return why }
     if book.heroes.contains(hero) { return "" }
     if book.wallets == 0 { return "You have no wallet on the ledger yet, and an entry is written by one" }
-    let device = device_key(who, now)
+    let device = match device_key(who, now) { .Ok(k) => k, .Err(why) => return "It could not be signed: $why" }
     if device == "" { return "This computer cannot sign for you yet: sign in again" }
-    let text = match Router.ask(book.at, "hero_ledger", "identity", "identity_statement", "{\"req\":{\"kind\":\"hero\",\"user_key\":${j(who.key)},\"subject\":${j(hero)},\"time\":0}}") { .Ok(x) => std.json.decode<str>(x) catch { std.json.Bad { .. } => "" }, .Err(f) => return f.text }
+    let text = match Router.ask(book.at, "hero_ledger", "identity", "identity_statement", "{\"req\":{\"kind\":\"hero\",\"user_key\":${j(who.key)},\"subject\":${j(hero)},\"time\":0}}") { .Ok(x) => std.json.decode<str>(x) catch { std.json.Bad { .. } => return "The ledger gave an answer that cannot be read" }, .Err(f) => return ledger_says(f) }
     if !is_hero_statement(text, who.key, hero) { return "The ledger asked to sign something else, so nothing was signed" }
     let params = "{\"req\":{\"profile\":\"\",\"requested_fingerprint\":${j(device)},\"purpose\":\"ledger_hero\",\"payload_b64\":${j(std.enc.base64_str(std.bytes.of_str(text), .Standard))},\"payload_traits\":\"\",\"description\":\"a Hero on the ledger\",\"reason\":\"Add a Hero in Freeflow\"}}"
-    let signed = match router("signing", "sign_request", params) { .Ok(x) => (std.json.decode<Signed>(x) catch { std.json.Bad { .. } => Signed {} }).signature_armored.clone(), .Err(f) => return "It could not be signed: ${f.text}" }
+    let signed = match router("signing", "sign_request", params) { .Ok(x) => (std.json.decode<Signed>(x) catch { std.json.Bad { .. } => return "It could not be signed: the answer cannot be read" }).signature_armored.clone(), .Err(f) => return "It could not be signed: ${f.plain()}" }
     if signed == "" { return "It could not be signed" }
-    // The ledger takes an entry only from the person it is about.
+    // The ledger takes an entry only from the person it is about. When this fails, the next call says so.
     let _ = router("users", "user_connect_to", "{\"router_key\":${j(book.at)}}")
-    match Router.ask(book.at, "hero_ledger", "identity", "identity_hero_add", "{\"req\":{\"router_key\":${j(hero)},\"signature\":${j(signed)},\"certificate\":\"\"}}") { .Ok(_) => "", .Err(f) => f.text }
+    match Router.ask(book.at, "hero_ledger", "identity", "identity_hero_add", "{\"req\":{\"router_key\":${j(hero)},\"signature\":${j(signed)},\"certificate\":\"\"}}") { .Ok(_) => "", .Err(f) => ledger_says(f) }
 }
 
 /// Takes a Hero off the record. "" when it is gone.
@@ -80,5 +83,5 @@ pub fn unwrite_hero(who: Person, hero: str, remotes: Vec<Remote>) -> str needs {
     let book = match on_ledger(who.key, remotes) { .Ok(b) => b, .Err(why) => return why }
     if !book.heroes.contains(hero) { return "" }
     let _ = router("users", "user_connect_to", "{\"router_key\":${j(book.at)}}")
-    match Router.ask(book.at, "hero_ledger", "identity", "identity_hero_remove", "{\"router_key\":${j(hero)}}") { .Ok(_) => "", .Err(f) => f.text }
+    match Router.ask(book.at, "hero_ledger", "identity", "identity_hero_remove", "{\"router_key\":${j(hero)}}") { .Ok(_) => "", .Err(f) => ledger_says(f) }
 }

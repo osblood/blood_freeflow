@@ -29,6 +29,10 @@ priv struct Doing { hero: str, sid: str, deed: happ.Deed }
 priv const CALLERS: u64 = 12
 /// A session that is left can take a moment to end while the next one is there.
 priv const FOLLOWERS: u64 = 3
+/// A window that nobody used for this many milliseconds says its sizes again.
+priv const AWAY: i64 = 2000
+/// After this many milliseconds without a picture the person hears that it takes long.
+priv const SLOW: i64 = 4000
 /// The id of the call that the window makes for itself, when it was started with a link.
 priv const LINK: u64 = 0
 /// Where the picture of the session stands in the shell.
@@ -44,6 +48,13 @@ priv struct Pane {
     signed: bool = false
     /// A change could not be used: nothing is drawn before the whole picture is there again.
     stale: bool = false
+    /// When the session was opened, in milliseconds. 0: its picture is there, or it was said that it takes long.
+    since: i64 = 0
+    /// How large the places of this session are here, as it was told. A session has one size, that of the window which said it
+    /// last: so this one says it again when somebody comes back to it.
+    sizes: Vec<happ.Deed> = []
+    touched: bool = false
+    used: i64 = 0
 }
 
 /// What the other tasks have to know of the window.
@@ -99,19 +110,22 @@ pub fn run(move first: Mind, dark: bool, watch: std.sys.SignalWatcher) -> u8
         tasks.push_linear(fork { mend(mind, fixes) })
         code = ui_debug.run_with(
             "Freeflow", 1180.0, 780.0, if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, watch, mut pane, { p, mut v => happ_draw.draw(p.app, mut v) },
-            { mut p, move msg, move cmds => { p.app.on(move msg, mut cmds); p.hand_on(doings); cmds } },
+            { mut p, move msg, move cmds => { p.touched = true; p.app.on(move msg, mut cmds); p.hand_on(doings); cmds } },
             { mut p =>
                 let heard = false
                 while news.try_recv() is .Ok(c) { heard = true; p.take(move c, signs, jobs) }
                 let changed = p.app.tick(millis())
+                if p.touched { p.back(millis(), doings) }
+                if p.id > 0 && p.since > 0 && millis() - p.since > SLOW { p.since = 0; p.app.heard(p.id, "slow", "{}"); heard = true }
                 // The bar of a session lies beside the buttons of the window, everything else under them.
                 p.app.inset = if p.id > 0 { ui.Insets {} } else { page_inset() }
                 if heard && p.app.rt.dirty { p.app.renew(); changed = true }
                 p.hand_on(doings)
                 for w in move std.mem.take(mut p.app.rt.want) { p.send(w, jobs, follows, signs) }
-                let (who, link) = mind.with { mut m => let ready = m.who is .Some(_); (ready, if ready { std.mem.take(mut m.link) } else { "" }) }
+                let (who, link, note) = mind.with { mut m => let ready = m.who is .Some(_); (ready, if ready { std.mem.take(mut m.link) } else { "" }, std.mem.take(mut m.note)) }
                 // Another person, or nobody: what was typed and what was answered before goes.
                 if who != p.signed { p.signed = who; p.app.forget() }
+                if note != "" { p.app.rt.notify(note, "warning") }
                 if link != "" { let _ = jobs.send(.Call { id: LINK, service: "here", domain: "links", method: "open", params: "{\"text\":${std.json.encode(link)}}" }) }
                 ui_debug.Turn { changed: changed || heard, then: p.app.focus() }
             })
@@ -140,7 +154,7 @@ priv fn Pane.take(mut p: Pane, move c: Came, signs: view std.sync.Mutex<Signs>, 
         .Open { id } => p.app.stream_open(id)
         .Event { id, name, data } => p.app.heard(id, name, data)
         // A picture of a session that was left a moment ago is not drawn over the next one.
-        .Whole { id, picture } => if id == p.id { p.stale = false; p.app.show(PLACE, move picture) }
+        .Whole { id, picture } => if id == p.id { p.stale = false; p.since = 0; p.app.show(PLACE, move picture) }
         .Change { id, change } => if id == p.id && !p.stale { p.app.changed(PLACE, change) catch { std.Malformed { .. } => { p.stale = true; signs.with { mut s => s.again = id } } } }
         .Do { want } => { let _ = jobs.send(.Do { want }) }
         .Note { text, tone } => p.app.rt.notify(text, tone)
@@ -175,19 +189,34 @@ pub fn opened(body: std.Result<str, str>) -> std.Result<Opened, str> {
 
 /// What was done in the picture goes to the Hero that made it.
 priv fn Pane.hand_on(mut p: Pane, doings: view std.sync.Channel<Doing>) {
-    for (_, deed) in move p.app.deeds() { if p.sid != "" { let _ = doings.send(Doing { hero: p.hero.clone(), sid: p.sid.clone(), deed: deed.clone() }) } }
+    for (_, deed) in move p.app.deeds() { if p.sid != "" { keep_size(mut p.sizes, deed); let _ = doings.send(Doing { hero: p.hero.clone(), sid: p.sid.clone(), deed: deed.clone() }) } }
+}
+
+/// Somebody uses this window. When it was not used for a while, another one can have given the session its size.
+priv fn Pane.back(mut p: Pane, now: i64, doings: view std.sync.Channel<Doing>) {
+    if now - p.used > AWAY && p.sid != "" { for d in p.sizes { let _ = doings.send(Doing { hero: p.hero.clone(), sid: p.sid.clone(), deed: d.clone() }) } }
+    p.used = now
+    p.touched = false
+}
+
+/// The last size of each place.
+pub fn keep_size(mut sizes: Vec<happ.Deed>, d: happ.Deed) {
+    if !is_quiet(d) { return }
+    sizes.retain { x => !is_older(x, d) }
+    sizes.push(d.clone())
 }
 
 /// What the shell asks for.
-priv fn Pane.send(mut p: Pane, w: happ.Want, jobs: view std.sync.Channel<Job>, follows: view std.sync.Channel<Follow>, signs: view std.sync.Mutex<Signs>) {
+priv fn Pane.send(mut p: Pane, w: happ.Want, jobs: view std.sync.Channel<Job>, follows: view std.sync.Channel<Follow>, signs: view std.sync.Mutex<Signs>) needs { std.sys.Clock } {
     match w {
         .Call { id, service, domain, method, params } => { let _ = jobs.send(.Call { id, service: service.clone(), domain: domain.clone(), method: method.clone(), params: params.clone() }) }
         .Follow { id, args, .. } => {
             let (hero, sid) = (word_of(args, "hero"), word_of(args, "sid"))
             // Until the first picture is there, the place is empty.
-            if p.sid != sid || p.hero != hero { p.app.unshow(PLACE); p.app.show(PLACE, happ.Picture.new()) }
+            if p.sid != sid || p.hero != hero { p.sizes = []; p.app.unshow(PLACE); p.app.show(PLACE, happ.Picture.new()) }
             p.id = id
             p.stale = false
+            p.since = millis()
             p.hero = hero.clone()
             p.sid = sid.clone()
             let _ = follows.send(Follow { id, hero, sid })
@@ -308,7 +337,8 @@ pub fn is_older(a: happ.Deed, b: happ.Deed) -> bool {
 }
 
 /// How a stream goes.
-priv struct Pulse { nr: i64 = 0, good: bool = true, over: bool = false, tries: u64 = 0, told: bool = false }
+@derive(Copy)
+priv struct Pulse { nr: i64 = 0, good: bool = true, over: bool = false, tries: u64 = 0 }
 
 @derive(std.Json)
 priv struct PictureRow { nr: i64 = 0, picture: str = "", change: str = "" }
@@ -324,8 +354,8 @@ priv fn attend(here: Here, mind: view std.sync.Mutex<Mind>, follows: view std.sy
         let pulse = std.sync.Mutex.new<Pulse>(Pulse {})
         while goes_on(signs, id) && !pulse.with({ p => p.over }) {
             pulse.with { mut p => p.nr = 0; p.good = true }
-            let own = mind.with { m => m.own.clone() }
-            follow(here.router, node_of(f.hero, own), FREEFLOW, "session", "sid=${happ.quote(f.sid)}", { h => hear(h, id, pulse, news) }, { => goes_on(signs, id) && signs.with({ s => s.again != id }) && pulse.with({ p => p.good && !p.over }) })
+            let (own, hurry) = mind.with { m => (m.own.clone(), m.hurry) }
+            follow(here.router, node_of(f.hero, own), FREEFLOW, "session", "sid=${happ.quote(f.sid)}", { h => hear(h, id, pulse, news) }, { => goes_on(signs, id) && signs.with({ s => s.again != id }) && pulse.with({ p => p.good && !p.over }) && mind.with({ m => m.hurry == hurry }) })
             if !goes_on(signs, id) || pulse.with({ p => p.over }) { continue }
             // The picture went wrong, not the Hero: the whole of it comes again, and nothing is said.
             let anew = signs.with { mut s => if s.again == id { s.again = 0; true } else { false } }
@@ -333,7 +363,8 @@ priv fn attend(here: Here, mind: view std.sync.Mutex<Mind>, follows: view std.sy
             // It broke. The first time it can be a blink, so nothing is said.
             let tries = pulse.with { mut p => p.tries += 1; p.tries }
             if tries > 1 { trouble(here, own, f, pulse, news) }
-            for _ in 0..std.num.min(tries * 2, 20) { if goes_on(signs, id) { std.sys.Clock.sleep(std.time.millis(250)) } }
+            // `Try now` ends the waiting.
+            for _ in 0..std.num.min(tries * 2, 20) { if goes_on(signs, id) && mind.with({ m => m.hurry == hurry }) { std.sys.Clock.sleep(std.time.millis(250)) } }
         }
         let _ = std.sync.Mutex.into_inner(move pulse)
     }
@@ -342,24 +373,27 @@ priv fn attend(here: Here, mind: view std.sync.Mutex<Mind>, follows: view std.sy
 /// Whether the stream is still looked at. One that has to begin anew stops for a moment.
 priv fn goes_on(signs: view std.sync.Mutex<Signs>, id: u64) -> bool { signs.with { s => !s.left.contains(id) && !s.left.contains(0) } }
 
-/// Asks the Hero what is wrong, and says it in a line.
+/// Asks the Hero what is wrong, and says it.
 priv fn trouble(here: Here, own: str, f: Follow, pulse: view std.sync.Mutex<Pulse>, news: view std.sync.Channel<Came>) needs { std.sys.Net } {
     let got = provide { Router.Live(here.router) } { at_hero(f.hero, own, "session", "session_read", "{\"sid\":${std.json.encode(f.sid)}}") }
-    let (line, over) = match got { .Ok(_) => return, .Err(x) => line_of(x) }
-    if over { pulse.with { mut p => p.over = true }; let _ = news.send(.Event { id: f.id, name: "over", data: "{\"why\":${std.json.encode(line)}}" }); return }
-    pulse.with { mut p => p.told = true }
-    let _ = news.send(.Event { id: f.id, name: "away", data: "{\"line\":${std.json.encode(line)}}" })
+    let said = match got { .Ok(_) => return, .Err(x) => word_for(x) }
+    if said.over { pulse.with { mut p => p.over = true }; let _ = news.send(.Event { id: f.id, name: "over", data: "{\"why\":${std.json.encode(said.line)}}" }); return }
+    let _ = news.send(.Event { id: f.id, name: "away", data: "{\"line\":${std.json.encode(said.line)},\"help\":${std.json.encode(said.help)}}" })
 }
 
-/// What a person reads, and whether it makes no sense to go on.
-pub fn line_of(x: Fault) -> (str, bool) {
+/// What a person reads when a session stops. `{hero}` stands for the name of the Hero. `over`: it makes no sense to go on.
+@derive(Eq)
+pub struct Said { pub line: str, pub help: str = "", pub over: bool = false }
+
+pub fn word_for(x: Fault) -> Said {
+    let again = "Freeflow asks again every few seconds, and goes on where you were."
     match x.kind {
-        .NoRouter => ("Hero on this computer does not answer. This goes on by itself when it does", false)
-        .NoAnswer | .Unknown => ("The Hero does not answer. This goes on by itself when it does", false)
-        .NoService => ("Freeflow does not run on this Hero now. This goes on by itself when it does", false)
-        .TooOld => ("Freeflow on this Hero is too old for this window", true)
-        .Refused => ("You have no access to this session", true)
-        .Other => ("This session is not there any more", true)
+        .NoRouter => Said { line: "Hero on this computer does not answer", help: "$again If it stays away, go to your Heroes: there it is started again." }
+        .NoAnswer | .Unknown => Said { line: "{hero} does not answer", help: "It can be switched off, or this computer is not on the internet. $again" }
+        .NoService => Said { line: "Freeflow does not run on {hero} now", help: "$again If it stays away, ask who looks after {hero} to start it." }
+        .TooOld => Said { line: "Freeflow on this Hero is too old for this window", over: true }
+        .Refused => Said { line: "You have no access to this session", over: true }
+        .Other => Said { line: "This session is not there any more", over: true }
     }
 }
 
@@ -370,9 +404,9 @@ priv fn hear(h: router_client.Heard, id: u64, pulse: view std.sync.Mutex<Pulse>,
         "view.whole" => {
             let r = std.json.decode<PictureRow>(data) catch { std.json.Bad { .. } => { pulse.with { mut p => p.good = false }; return } }
             let picture = happ.Picture.decode(r.picture) catch { std.Malformed { .. } => { pulse.with { mut p => p.good = false }; return } }
-            let told = pulse.with { mut p => p.nr = r.nr; p.tries = 0; std.mem.replace(mut p.told, false) }
+            pulse.with { mut p => p.nr = r.nr; p.tries = 0 }
             let _ = news.send(.Whole { id, picture })
-            if told { let _ = news.send(.Event { id, name: "here", data: "{}" }) }
+            let _ = news.send(.Event { id, name: "here", data: "{}" })
         }
         "view.change" => {
             let r = std.json.decode<PictureRow>(data) catch { std.json.Bad { .. } => { pulse.with { mut p => p.good = false }; return } }

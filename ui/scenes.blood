@@ -2,11 +2,11 @@
 /// All that is answered here is made up.
 namespace freeflow_ui
 
-pub const SCENES: [str; 33] = [
+pub const SCENES: [str; 37] = [
     "home", "home_empty", "home_ledger", "remove_question", "delete_question",
     "start_busy", "start_install", "start_update", "start_failed",
     "welcome", "new", "new_filled", "new_words", "bring", "words", "file", "file_none", "choose", "password", "password_wrong",
-    "add", "add_link", "open", "open_wrong", "space_new", "space_edit", "space_looks", "earlier", "earlier_none", "session", "session_away", "adding", "adding_none",
+    "add", "add_link", "open", "open_wrong", "space_new", "space_edit", "space_looks", "earlier", "earlier_none", "session", "session_away", "session_unreached", "session_opening", "session_slow", "session_crashed", "adding", "adding_none",
 ]
 
 pub fn wants_capture(args: [str]) -> bool { for a in args { if a == "--scene" || a == "--list-scenes" || a == "--snap" { return true } }; false }
@@ -41,7 +41,7 @@ priv fn page_of(s: str) -> str {
         "space_new" => "space?hero=a&title=The%20Office"
         "space_edit" | "space_looks" => "space?hero=a&title=The%20Office&sid=1&name=House%20by%20the%20lake&description=The%20repairs%2C%20who%20does%20them%20and%20what%20they%20cost&services=%5B%22hero_planner%22%2C%22hero_books%22%5D&icon=house&color=%23d9774a"
         "earlier" | "earlier_none" => "earlier?$OF"
-        "session" | "session_away" | "adding" | "adding_none" => "session?$OF"
+        "session" | "session_away" | "session_unreached" | "session_opening" | "session_slow" | "session_crashed" | "adding" | "adding_none" => "session?$OF"
         _ => "main"
     }
 }
@@ -68,6 +68,9 @@ priv fn steps_of(s: str) -> Vec<(str, str, str)> {
     }
 }
 
+/// As the service says it.
+priv const CRASHED: str = "Something in this view made Freeflow stop twice, so it is not opened by itself any more. Nothing is lost."
+
 /// Lets the screens ask until they have no question left.
 priv fn settle(mut a: happ_draw.App, s: str) {
     for _ in 0..20 {
@@ -81,7 +84,10 @@ priv fn settle(mut a: happ_draw.App, s: str) {
                     a.stream_open(id)
                     a.show("session", happ.Picture.new())
                     a.heard(id, "moved", "{\"now\":\"3\",\"back\":true,\"forward\":false,\"differs\":true}")
-                    if s == "session_away" { a.heard(id, "away", "{\"line\":\"The Office does not answer. This goes on by itself when it does.\"}") }
+                    if s != "session_unreached" && s != "session_opening" && s != "session_slow" { a.heard(id, "here", "{}") }
+                    if s == "session_away" || s == "session_unreached" { a.heard(id, "away", "{\"line\":\"{hero} does not answer\",\"help\":\"${word_for(Fault { kind: .NoAnswer, text: "" }).help}\"}") }
+                    if s == "session_crashed" { a.heard(id, "over", "{\"why\":\"$CRASHED\",\"crashed\":true,\"back\":true}") }
+                    if s == "session_slow" { a.heard(id, "slow", "{}") }
                 }
                 _ => {}
             }
@@ -128,7 +134,7 @@ priv fn made_up(s: str, domain: str, method: str, params: str) -> std.Result<str
         "start.look" => .Ok(match s {
             "start_busy" => "{\"what\":\"busy\",\"title\":\"Starting Hero\",\"line\":\"It was not running on this computer\",\"parts\":$parts,\"button\":\"\",\"why\":\"\"}"
             "start_install" => "{\"what\":\"install\",\"title\":\"Two things are missing\",\"line\":\"Freeflow reaches your Heroes through two small programs on this computer. It installs what is missing, for you only, and nothing else.\",\"parts\":$parts,\"button\":\"Install\",\"why\":\"\"}"
-            "start_update" => "{\"what\":\"update\",\"title\":\"Hero Router is too old\",\"line\":\"The one on this computer does not know what Freeflow asks of it. Your key and your Heroes stay as they are.\",\"parts\":$parts,\"button\":\"Update\",\"why\":\"\"}"
+            "start_update" => "{\"what\":\"update\",\"title\":\"One thing is too old\",\"line\":\"Hero Router on this computer does not know what Freeflow asks of it. Your key and your Heroes stay as they are.\",\"parts\":$parts,\"button\":\"Update\",\"why\":\"\"}"
             "start_failed" => "{\"what\":\"failed\",\"title\":\"That could not be installed\",\"line\":\"Nothing was lost. You can try it again.\",\"parts\":$parts,\"button\":\"Try again\",\"why\":\"curl: (6) Could not resolve host\"}"
             _ => "{\"what\":\"ready\"}"
         })
@@ -139,7 +145,7 @@ priv fn made_up(s: str, domain: str, method: str, params: str) -> std.Result<str
             _ => "{\"signed\":true,\"name\":\"Ann de Wit\",\"key\":\"k1\",\"newly\":false,\"last\":\"k1\",\"people\":[]}"
         })
         "person.make" => .Ok("{\"words\":\"these are twelve made up words that open nothing for nobody ever\",\"why\":\"\"}")
-        "person.files" => .Ok(if s == "file" { "[\"ann.key\",\"old_laptop.key\"]" } else { "[]" })
+        "person.files" => .Ok(if s == "file" { "[{\"file\":\"a\",\"name\":\"Key D75D 69A5\",\"here\":false},{\"file\":\"b\",\"name\":\"Ann\",\"here\":true}]" } else { "[]" })
         "person.enter" => no("That is not your password")
         "heroes.list" | "heroes.ledger" => .Ok(if s == "home_empty" { "{\"heroes\":[],\"ledger\":\"\"}" } else {
             "{\"heroes\":[${hero_row("a", "The Office", "")},${hero_row("own", "This computer", "")},${hero_row("n", "Studio", "")},${hero_row("w", "Attic", "")},${hero_row("r", "Lab of Bo", "")}],\"ledger\":\"${if s == "home_ledger" { "The ledger does not answer" } else { "" }}\"}"
@@ -154,7 +160,8 @@ priv fn made_up(s: str, domain: str, method: str, params: str) -> std.Result<str
             else if params.contains("\"w\"") { "{\"state\":\"away\",\"line\":\"No answer\",\"admin\":false,\"own\":false,\"spaces\":[]}" }
             else { "{\"state\":\"refused\",\"line\":\"You have no access to this Hero\",\"admin\":false,\"own\":false,\"spaces\":[]}" }
         )
-        "space.space_services" => .Ok("[\"hero_planner\",\"hero_books\",\"hero_slides\",\"hero_editor\",\"hero_communicator\",\"hero_proc\",\"hero_router\",\"hero_db\",\"hero_foundry\",\"hero_biz\",\"hero_browser\",\"hero_whiteboard\",\"hero_photos\"]")
+        "session.session_read" => .Ok("{\"sid\":\"s\",\"now\":\"3\"}")
+        "space.space_service_offers" => .Ok("[{\"name\":\"hero_planner\",\"title\":\"Hero Planner\",\"components\":[\"Planner\"]},{\"name\":\"hero_books\",\"title\":\"Hero Books\",\"components\":[\"Books\"]},{\"name\":\"hero_slides\",\"title\":\"Hero Slides\",\"components\":[\"Slides\"]},{\"name\":\"hero_editor\",\"title\":\"Hero Editor\",\"components\":[\"Documents\",\"Notes\"]},{\"name\":\"hero_communicator\",\"title\":\"Hero Communicator\",\"components\":[\"Chat\",\"Meetings\"]},{\"name\":\"hero_proc\",\"title\":\"Hero Proc\",\"components\":[\"Processes\",\"Terminal\"]},{\"name\":\"hero_router\",\"title\":\"Hero Router\",\"components\":[\"Router\",\"Vaults\"]},{\"name\":\"hero_foundry\",\"title\":\"Hero Foundry\",\"components\":[\"Files\"]},{\"name\":\"hero_biz\",\"title\":\"Hero Business\",\"components\":[\"Business\"]},{\"name\":\"hero_browser\",\"title\":\"Hero Browser\",\"components\":[\"Browser\"]},{\"name\":\"hero_whiteboard\",\"title\":\"Hero Whiteboard\",\"components\":[\"Whiteboard\"]},{\"name\":\"hero_photos\",\"title\":\"Hero Photos\",\"components\":[\"Photos\"]}]")
         "space.space_offers" => .Ok("[{\"is\":\"hero_planner/board\",\"title\":\"Board\",\"line\":\"Cards in columns, for the work that is going on\",\"icon\":\"layout_dashboard\",\"service\":\"hero_planner\",\"forms\":[\"card\",\"page\"],\"layout\":false},{\"is\":\"hero_planner/todo\",\"title\":\"To do\",\"line\":\"What is yours to do, today and later\",\"icon\":\"check\",\"service\":\"hero_planner\",\"forms\":[\"card\",\"column\",\"page\"],\"layout\":false},{\"is\":\"hero_books/bills\",\"title\":\"Bills\",\"line\":\"What came in, and what is not paid\",\"icon\":\"wallet\",\"service\":\"hero_books\",\"forms\":[\"card\",\"row\",\"page\"],\"layout\":false},{\"is\":\"blood_freeflow/rows\",\"title\":\"Rows\",\"line\":\"\",\"icon\":\"\",\"service\":\"blood_freeflow\",\"forms\":[],\"layout\":true}]")
         "session.session_mine" => .Ok(if s == "earlier_none" { "[]" } else { "[{\"sid\":\"s1\",\"space_sid\":\"1\",\"begun_at\":1798720000,\"last_at\":1798726800,\"last\":\"Paid the bill of the roof\",\"steps\":12,\"members\":[\"k1\"]},{\"sid\":\"s2\",\"space_sid\":\"1\",\"begun_at\":1798600000,\"last_at\":1798640000,\"last\":\"Added Board\",\"steps\":1,\"members\":[\"k1\"]}]" })
         _ => .Ok("true")

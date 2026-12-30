@@ -6,14 +6,16 @@ priv layer Router.Keys(seen: std.sync.Mutex<Vec<str>>, device: bool): Router {
         seen.with { mut s => s.push(method.clone()) }
         let bad: std.Result<str, Fault> = .Err(Fault { kind: .Other, text: "decryption failed: wrong passphrase or tampered envelope" })
         match method {
-            "master_list" => .Ok("[{\"id\":\"AB\",\"public_fingerprint\":\"4E5F60\",\"status\":\"active\",\"label\":\"Ann\",\"unlocked\":false},{\"id\":\"CD\",\"public_fingerprint\":\"5f607182\",\"status\":\"revoked\",\"label\":\"Old\",\"unlocked\":false}]")
+            "master_list" => .Ok("[{\"id\":\"AB\",\"public_fingerprint\":\"4E5F60\",\"status\":\"active\",\"label\":\"Ann\",\"unlocked\":false},{\"id\":\"CD\",\"public_fingerprint\":\"5f607182\",\"status\":\"pending_purge\",\"label\":\"Old\",\"unlocked\":false}]")
             "master_create_mnemonic" => .Ok("{\"id\":\"AB\",\"mnemonic\":\"a b c d e f g h i j k l\"}")
+            "master_import_list" => .Ok("[\"4e5f60.hero-master\",\"D75D69A59DE650F16D389712ACD1BF4EF7905ACF.hero-master\",\"mine.hero-master\"]")
             "master_import_mnemonic" => if params.contains("zebra") { .Err(Fault { kind: .Other, text: "invalid mnemonic: checksum" }) } else { .Ok("\"AB\"") }
             "master_import_file" => if params.contains("the right one") { .Ok("\"ab\"") } else { bad }
             "master_unlock" => if params.contains("the right one") { .Ok("true") } else { bad }
-            "working_list" => .Ok(if device { "[{\"id\":\"1\",\"subkey_fingerprint\":\"FF01\",\"purpose\":\"sign\",\"status\":\"active\",\"expires_at\":\"2027-12-01T00:00:00Z\"}]" } else { "[{\"id\":\"1\",\"subkey_fingerprint\":\"FF01\",\"purpose\":\"sign\",\"status\":\"active\",\"expires_at\":\"2026-12-31T00:00:00Z\"}]" })
+            // As the router: a key that was made for a person here stands under `remote:`, and it is asked by the exact name.
+            "working_list" => .Ok(if !params.contains("remote:4e5f60") { "[]" } else { "[{\"id\":\"1\",\"subkey_fingerprint\":\"FF01\",\"purpose\":\"sign\",\"status\":\"active\",\"expires_at\":\"${if device { "2027-12-01" } else { "2026-12-31" }}T00:00:00Z\"}]" })
             "master_certificate" => .Ok("\"CERT\"")
-            "working_enroll_remote" => .Ok("{\"working_id\":\"2\",\"sign_fingerprint\":\"ff02\",\"enrollment\":\"{}\"}")
+            "working_enroll_remote" => if !params.contains("\"freeflow-4e5f60-$NOW\"") { .Err(Fault { kind: .Other, text: "a sign working key named \"person-4e5f60\" already exists" }) } else { .Ok("{\"working_id\":\"2\",\"sign_fingerprint\":\"ff02\",\"enrollment\":\"{}\"}") }
             "working_approve_remote" => if params.contains("2027-12-30T") { .Ok("{\"certificate\":\"CERT2\"}") } else { .Err(Fault { kind: .Other, text: "wrong day" }) }
             "working_activate_remote" => .Ok("{\"working_ids\":[\"2\"],\"sign_fingerprint\":\"ff02\",\"expires_at\":\"\"}")
             _ => .Ok("true")
@@ -41,7 +43,7 @@ test "a password opens the key, and the key is shut again" {
 test "a computer without a key that lasts gets one" {
     let log = std.sync.Mutex.new<Vec<str>>([])
     assert with_enter(log, false, "the right one") is .Ok(true)
-    assert std.sync.Mutex.into_inner(move log) == ["master_unlock", "working_list", "master_certificate", "working_enroll_remote", "working_approve_remote", "working_activate_remote", "master_lock"]
+    assert std.sync.Mutex.into_inner(move log) == ["master_unlock", "working_list", "working_list", "master_certificate", "working_enroll_remote", "working_approve_remote", "working_activate_remote", "master_lock"]
 }
 
 test "a new key shows its words once" {
@@ -67,8 +69,20 @@ test "a key comes back with its 12 words or its file" {
     let _ = std.sync.Mutex.into_inner(move log)
 }
 
+priv fn with_files(log: view std.sync.Mutex<Vec<str>>) -> std.Result<Vec<KeyFile>, Fault> { provide { Router.Keys(log, true) } { key_files() } }
+
+test "a key file has a name for people, and one that is here already comes last" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    assert with_files(log) is .Ok(all) && [f.name.clone() for f in all] == ["Key D75D 69A5", "mine.hero-master", "Ann"] && [f.here for f in all] == [false, false, true]
+    let _ = std.sync.Mutex.into_inner(move log)
+}
+
 test "only keys that can be used are shown" {
     let log = std.sync.Mutex.new<Vec<str>>([])
     assert with_people(log) is .Ok(all) && all == [ANN]
     let _ = std.sync.Mutex.into_inner(move log)
+}
+
+test "a key without a name is called by its beginning" {
+    assert key_name("Ann", "4e5f6071") == "Ann" && key_name("", "4e5f6071") == "Key 4E5F 6071" && key_name("imported 4E5F6071", "4e5f6071") == "Key 4E5F 6071"
 }

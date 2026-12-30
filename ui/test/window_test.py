@@ -6,7 +6,7 @@
 It works as a person that does not exist, so nobody signs in and nothing goes to the ledger. It makes a space whose name starts
 with test_, uses three components in it, and takes away the space and what it kept of that person.
 """
-import json, os, re, subprocess, sys, time
+import http.client, json, os, re, signal, socket, subprocess, sys, time
 
 LIB = os.environ.get("BLOOD_LIB") or os.path.expanduser("~/hero/code/blood_lib")
 sys.path.insert(0, f"{LIB}/testing")
@@ -26,7 +26,12 @@ class Window:
 
     def all(self, find=""): return self.ui("ui_elements", find=find) if find else self.ui("ui_elements")
 
-    def lines(self, role, label): return re.findall(rf'^(\w+)\s+{role} "{re.escape(label)}[^\n]*?"([^\n]*?)  at (-?\d+),(-?\d+) size (\d+)x(\d+)', self.all(label), re.M)
+    def lines(self, role, label):
+        """What has this name, or else what begins with it."""
+        for more in ("", r"[^\n]*?"):
+            got = re.findall(rf'^(\w+)\s+{role} "{re.escape(label)}{more}"([^\n]*?)  at (-?\d+),(-?\d+) size (\d+)x(\d+)', self.all(label), re.M)
+            if got: return got
+        return []
 
     def until(self, what, why, seconds=20):
         """A Hero answers when it answers: looks again until it is so."""
@@ -67,7 +72,7 @@ class Window:
     def add(self, name, shows):
         self.click("Add")
         self.sees("Add to the view")
-        self.click(name)
+        self.click(f"Add {name}")
         self.lacks("Add to the view")
         self.sees(shows)
 
@@ -91,11 +96,11 @@ def use(w):
     w.sees("No Heroes yet")
     w.picture("no_heroes")
     w.click("Add a Hero")
-    w.click("This computer")
+    w.click("Add This computer")
     w.sees("New space")
     w.click("New space")
     w.write("What is it about?", SPACE)
-    for s in ("Router", "Proc", "Blood planner"): w.click(s)
+    for s in ("Router", "Processes", "Planner"): w.click(s)
     w.picture("new_space")
     w.click("Make the space")
     w.sees("Nothing here yet")
@@ -105,6 +110,8 @@ def use(w):
     w.until(lambda: w.can("Back"), "no step was made")
     w.add("Processes", "Services running")
     w.add("Router", "Peers")
+    # The dialog fades.
+    time.sleep(0.6)
     w.picture("three")
     # A press goes to the Hero, and is a step too.
     w.menu("Layout", "Sidebar")
@@ -119,7 +126,7 @@ def use(w):
     w.sees("What has to be done?")
     w.until(lambda: not w.can("Forward"), "Forward did not go forward")
     # Typing shows at once, and the Hero follows.
-    w.click("Search ⌘K")
+    w.click("Search")
     w.ui("ui_type", text="abc def")
     w.sees("abc def")
     w.picture("typed")
@@ -130,18 +137,18 @@ def use(w):
     # Kept: the next session begins like this one.
     w.click("Keep as start")
     w.until(lambda: not w.lines("button", "Keep as start"), "Keep as start is still offered")
-    w.click("This computer")
+    w.click("Back to your Heroes")
     w.click(SPACE)
     w.sees("Services running", "Peers")
     assert not w.lines("button", "Keep as start"), "a new session differs from the start"
-    w.click("This computer")
+    w.click("Back to your Heroes")
     # The earlier ones are there, and go on where they were.
     w.menu(f"More about {SPACE}", "Earlier sessions")
     w.sees("Earlier sessions", "ago")
     w.picture("earlier")
-    w.ui("ui_click", on=re.search(r'^(\w+)\s+button "[^\n]* steps', w.all(" steps"), re.M)[1])
+    w.ui("ui_click", on=re.search(r'^(\w+)\s+button "Go on: [^\n]* steps"', w.all("Go on: "), re.M)[1])
     w.until(lambda: w.can("Back"), "the earlier session has no steps")
-    w.click("This computer")
+    w.click("Back to your Heroes")
     # Changed.
     w.menu(f"More about {SPACE}", "Edit")
     w.write("In a sentence or two", "Made by a test")
@@ -165,7 +172,7 @@ def use(w):
     w.until(lambda: w.can("Back"), "the step is not in its session")
     w.picture("from_link")
     print(w.ui("ui_check"))
-    w.click("This computer")
+    w.click("Back to your Heroes")
     remove(w)
     # And the Hero goes off the list.
     w.menu("More about This computer", "Remove from the list")
@@ -180,19 +187,47 @@ def remove(w):
     w.lacks(SPACE)
 
 
-def clean(w):
-    """Takes away the space that a test that failed left."""
-    w.start()
-    w.sees("Test")
-    time.sleep(3)
-    if w.has(SPACE): remove(w)
+class Router(http.client.HTTPConnection):
+    """hero_router of this computer, on its socket."""
+    def __init__(self): super().__init__("local", timeout=20)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(os.path.expanduser(os.environ.get("PATH_SOCKETS") or "~/hero/var/sockets") + "/local/hero_router/rpc.sock")
+
+
+def ask(method, service="blood_freeflow", domain="space", **params):
+    c = Router()
+    c.request("POST", f"/local/{service}/api/{domain}/rpc", json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}), {"Content-Type": "application/json"})
+    answer = json.loads(c.getresponse().read())
+    c.close()
+    if "result" not in answer: raise RuntimeError(f"{method}: {answer.get('error')}")
+    return answer["result"]
+
+
+def sweep():
+    """Takes away every space of this test, also of one that was broken off, without the window. The service may be on its way back."""
+    end = time.time() + 30
+    while True:
+        try: return sweep_once()
+        except (RuntimeError, OSError, ValueError):
+            if time.time() > end: raise
+            time.sleep(1)
+
+
+def sweep_once():
+    for s in ask("space_mine"):
+        if s["name"].startswith("test_window_"): ask("space_drop", sid=s["sid"])
+    left = [s["name"] for s in ask("space_mine") if s["name"].startswith("test_window_")]
+    assert not left, f"these spaces are still there: {left}"
 
 
 def forget():
     """Takes the made-up person out of what the window keeps on this computer."""
     if not os.path.exists(KEPT): return
     kept = json.load(open(KEPT))
-    kept["people"] = [p for p in kept["people"] if p["key"] != PERSON]
+    kept["people"] = [p for p in kept["people"] if not p["key"].startswith("7e57" + "0" * 20)]
     if kept["people"] or kept["last"]:
         open(KEPT + ".new", "w").write(json.dumps(kept))
         os.replace(KEPT + ".new", KEPT)
@@ -201,18 +236,23 @@ def forget():
 
 if __name__ == "__main__":
     if len(sys.argv) not in (2, 3): sys.exit(__doc__)
-    before = subprocess.run(["pbpaste"], capture_output=True).stdout
-    with Ui() as ui:
-        w = Window(ui, os.path.abspath(sys.argv[1]), sys.argv[2] if len(sys.argv) == 3 else "")
-        try: use(w)
-        except BaseException:
-            try: w.picture("failed"); w.stop()
-            except Exception: pass
-            clean(w)
-            raise
-        finally:
-            try: w.stop()
-            except Exception: pass
-            subprocess.run(["pbcopy"], input=before)
-            forget()
-    print("ok: Freeflow in its window")
+    # Broken off from outside, it cleans up too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("broken off"))
+    before, began = subprocess.run(["pbpaste"], capture_output=True).stdout, time.time()
+    sweep()
+    try:
+        with Ui() as ui:
+            w = Window(ui, os.path.abspath(sys.argv[1]), sys.argv[2] if len(sys.argv) == 3 else "")
+            try: use(w)
+            except Exception:
+                try: w.picture("failed")
+                except Exception: pass
+                raise
+            finally:
+                try: w.stop()
+                except Exception: pass
+    finally:
+        subprocess.run(["pbcopy"], input=before)
+        forget()
+        sweep()
+    print(f"ok: Freeflow in its window, {time.time() - began:.0f} seconds")

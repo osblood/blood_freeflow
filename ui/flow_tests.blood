@@ -18,7 +18,7 @@ priv fn given(params: str, name: str) -> str {
 priv layer Router.Town(w: std.sync.Mutex<World>): Router {
     fn ask(hero: str, service: str, domain: str, method: str, params: str) -> std.Result<str, Fault> {
         w.with { mut w =>
-            w.asked.push("$service.$method")
+            w.asked.push(if method == "session_go" { "go ${given(params, "where")}" } else { "$service.$method" })
             let bad: std.Result<str, Fault> = .Err(Fault { kind: .Other, text: "decryption failed: wrong passphrase" })
             match method {
                 "secret_get_by_key" => .Err(Fault { kind: .Other, text: "not here" })
@@ -29,9 +29,10 @@ priv layer Router.Town(w: std.sync.Mutex<World>): Router {
                 "master_unlock" => if given(params, "passphrase") == w.secret { .Ok("true") } else { bad }
                 "working_list" => .Ok("[{\"subkey_fingerprint\":\"FF\",\"purpose\":\"sign\",\"status\":\"active\",\"expires_at\":\"\"}]")
                 "space_mine" => .Ok("[${std.text.join([("{\"sid\":\"$i\",\"name\":${std.json.encode(n)},\"services\":[\"hero_proc\"]}") for (i, n) in w.spaces], ",")}]")
-                "space_services" => .Ok("[\"hero_proc\"]")
+                "space_service_offers" => .Ok("[{\"name\":\"hero_proc\",\"title\":\"Hero Proc\",\"components\":[\"Processes\",\"Terminal\"]}]")
                 "space_make" => { w.n += 1; let n = given(params, "name"); w.spaces.push(("${w.n}", n.clone())); .Ok("{\"sid\":\"${w.n}\",\"name\":${std.json.encode(n)}}") }
                 "space_drop" => { let id = given(params, "sid"); w.spaces.retain { s => s.0 != id }; .Ok("true") }
+                "session_read" => .Ok("{\"sid\":\"s1\",\"now\":\"7\"}")
                 "session_begin" => .Ok("{\"sid\":\"s1\"}")
                 _ => .Ok("true")
             }
@@ -40,14 +41,14 @@ priv layer Router.Town(w: std.sync.Mutex<World>): Router {
 }
 
 /// Answers what the screens ask, until they have no question left. Every stream is noted.
-priv fn turn(mut a: happ_draw.App, mind: view std.sync.Mutex<Mind>, mut streams: Vec<str>) needs { Router, std.sys.Fs, std.sys.Clock } {
+priv fn turn(mut a: happ_draw.App, mind: view std.sync.Mutex<Mind>, mut streams: Vec<(u64, str)>) needs { Router, std.sys.Fs, std.sys.Clock } {
     for _ in 0..30 {
         let _ = a.tick(1798727400000)
         let asked = false
         for w in move std.mem.take(mut a.rt.want) {
             match w {
                 .Call { id, domain, method, params, .. } => { asked = true; a.reply(id, wrap(if domain == "start" { .Ok("{\"what\":\"ready\"}") } else { answer_here(mind, domain, method, params) })) }
-                .Follow { id, args, .. } => { asked = true; a.stream_open(id); streams.push(args.clone()) }
+                .Follow { id, args, .. } => { asked = true; a.stream_open(id); streams.push((id, args.clone())) }
                 _ => {}
             }
         }
@@ -82,7 +83,7 @@ test "somebody new makes a key, a Hero and a space, signs out and in again" {
 }
 
 priv fn walk(world: view std.sync.Mutex<World>, mind: view std.sync.Mutex<Mind>) {
-    let streams: Vec<str> = []
+    let streams: Vec<(u64, str)> = []
     let a = happ_draw.App.new_themed(shell(), "main", 1798727400000, false, look(false))
     std.sync.Atomic.store(a.width, 1180u32, .Relaxed)
     std.sync.Atomic.store(a.height, 780u32, .Relaxed)
@@ -107,7 +108,7 @@ priv fn walk(world: view std.sync.Mutex<World>, mind: view std.sync.Mutex<Mind>)
         press(mut a, "New space"); turn(mut a, mind, mut streams)
         write(mut a, "Name", "House"); turn(mut a, mind, mut streams)
         press(mut a, "Make the space"); turn(mut a, mind, mut streams)
-        assert streams.len() == 1 && word_of(streams[0], "sid") == "s1" && word_of(streams[0], "hero") == HERE_KEY
+        assert streams.len() == 1 && word_of(streams[0].1, "sid") == "s1" && word_of(streams[0].1, "hero") == HERE_KEY
         a.rt.browse("main"); turn(mut a, mind, mut streams)
         assert page(a).contains("House")
         // Gone at once, from the list too.
@@ -133,5 +134,38 @@ priv fn walk(world: view std.sync.Mutex<World>, mind: view std.sync.Mutex<Mind>)
         // What is kept has no password and no words, and nothing went to a ledger.
         let kept = std.sys.Fs.read_text("/kept/kept.json") ?? "nothing"
         assert kept.contains("fa1") && !kept.contains(GOOD) && !kept.contains("twelve")
+    }
+}
+
+test "a session in which the program failed is opened again when somebody says so" {
+    let world = std.sync.Mutex.new<World>(World {})
+    let mind = std.sync.Mutex.new<Mind>(Mind { here: Here { home: "/h", root: "/h/hero", kept: "/kept", router: "", proc: "" }, who: .Some(Person { id: "A1", key: "fa1", name: "Ann" }) })
+    stopped(world, mind)
+    let w = std.sync.Mutex.into_inner(move world)
+    assert [x.clone() for x in w.asked if x.starts_with("go ")] == ["go back", "go 7"] && w.asked.contains("blood_freeflow.session_begin")
+    let _ = std.sync.Mutex.into_inner(move mind)
+}
+
+priv fn stopped(world: view std.sync.Mutex<World>, mind: view std.sync.Mutex<Mind>) {
+    let streams: Vec<(u64, str)> = []
+    let a = happ_draw.App.new_themed(shell(), "session?hero=$HERE_KEY&title=Office&space=1&name=House&sid=s1", 1798727400000, false, look(false))
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Router.Town(world) } {
+        turn(mut a, mind, mut streams)
+        a.heard(streams[0].0, "over", "{\"why\":\"It stopped twice\",\"crashed\":true,\"back\":true}"); turn(mut a, mind, mut streams)
+        assert page(a).contains("It stopped twice") && page(a).contains("One step back") && page(a).contains("Try again") && page(a).contains("New session")
+        press(mut a, "One step back"); turn(mut a, mind, mut streams)
+        // The stream is opened again.
+        assert !page(a).contains("It stopped twice") && streams.len() == 2 && word_of(streams[1].1, "sid") == "s1"
+        // At the first step there is no way back.
+        a.heard(streams[1].0, "over", "{\"why\":\"It stopped twice\",\"crashed\":true,\"back\":false}"); turn(mut a, mind, mut streams)
+        assert !page(a).contains("One step back")
+        press(mut a, "Try again"); turn(mut a, mind, mut streams)
+        assert streams.len() == 3
+        a.heard(streams[2].0, "over", "{\"why\":\"It stopped twice\",\"crashed\":true,\"back\":false}"); turn(mut a, mind, mut streams)
+        press(mut a, "New session"); turn(mut a, mind, mut streams)
+        assert streams.len() == 4 && !page(a).contains("It stopped twice")
+        // Over for another reason: only the way home.
+        a.heard(streams[3].0, "over", "{\"why\":\"You have no access\"}"); turn(mut a, mind, mut streams)
+        assert page(a).contains("You have no access") && page(a).contains("To your Heroes") && !page(a).contains("Try again")
     }
 }

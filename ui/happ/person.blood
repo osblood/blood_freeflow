@@ -122,12 +122,14 @@ component SignIn(people: [{}] = [], last: string = "", newly: bool = false)
                         EmptyState (files.loading ? "Looking in your downloads…" : "No key file in your downloads yet") icon="folder"
                 else
                     Column gap=2 width="fill"
-                        for f in files.value key f max 30
-                            Row gap=3 pad_x=4 pad_y=3 radius=14 surface=card border=(f == file ? "accent" : "false") hover_bg="hover" align=center width="fill" label=f
-                                on click: set file = f
+                        for f in files.value key f.file max 30
+                            Row gap=3 pad_x=4 pad_y=3 radius=14 surface=card border=(f.file == file ? "accent" : "false") hover_bg="hover" align=center width="fill" label=f.name
+                                on click: set file = f.file
                                 Icon "file" size=17 tone=mut
-                                Text f size=14 fill=true nowrap=true
-                                if f == file
+                                Text f.name size=14 fill=true nowrap=true
+                                if f.here
+                                    Text "On this computer already" size=13 tone=mut nowrap=true
+                                if f.file == file
                                     Icon "check" size=17 tone=accent
                 Field "Its password" hint="The one that was chosen when the file was made"
                     SecretInput value<=>password label="Password"
@@ -141,7 +143,7 @@ component SignIn(people: [{}] = [], last: string = "", newly: bool = false)
         Middle width=440
             Title "Welcome to Freeflow" sub="Your spaces, on your own Heroes." size=34
             Column gap=3 width="fill"
-                Way "I am new here" line="Make a key. It takes a minute." icon="sparkles"
+                Way "I am new here" line="Make your key: it shows others that it is you" icon="sparkles"
                     on click: set way = "new"
                 Way "I have a key" line="From another computer, or from Hero Navigator" icon="key"
                     on click: set way = "bring"

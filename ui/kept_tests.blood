@@ -1,0 +1,13 @@
+namespace freeflow_ui
+
+test "what is kept comes back, and what cannot be read is put aside and said" {
+    provide { std.sys.MemFs } {
+        assert read_kept("/k") == (Kept {}, "")
+        let k = Kept { last: "ab", people: [KeptPerson { key: "ab", heroes: [KeptHero { key: "cd", title: "Office" }] }] }
+        assert write_kept("/k", k) == "" && read_kept("/k") == (k, "")
+        std.sys.Fs.write_atomic("/k/kept.json", std.bytes.of_str("{oops")) ?? ()
+        let (none, why) = read_kept("/k")
+        assert none == Kept {} && why.contains("kept.broken.json")
+        assert (std.sys.Fs.read_text("/k/kept.broken.json") ?? "") == "{oops" && read_kept("/k") == (Kept {}, "")
+    }
+}
