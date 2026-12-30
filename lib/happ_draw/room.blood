@@ -1,0 +1,84 @@
+/// How high the components are that take the room that is left. Only the layout knows that, and it comes after the drawing: so it is done here once more.
+namespace happ_draw
+
+/// What a component that takes the room that is left has for its place in the drawing: which box, from 1. `HUGS`: it is as high as what is in it.
+const HUGS: u32 = std.u32.MAX
+
+/// How wide the words of each text are: the space first, then each word, and -1 for the end of a line. By where the text begins.
+priv struct Ruler { words: Map<u32, Vec<f32>> }
+
+impl ui.engine.TextSystem for Ruler {
+    fn line(t: Ruler, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let m = ui.engine.TextSystem.line(ui.OutlineText {}, font, bytes, at, len)
+        if t.words.get_view(at) is .Some(w) { return ui.engine.GlyphMetrics { w: lines_of(w, 1000000.0).1, ..m } }
+        m
+    }
+    fn wrap(t: Ruler, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
+        let .Some(w) = t.words.get_view(at) else { return ui.engine.TextSystem.wrap(ui.OutlineText {}, font, bytes, at, len, width) }
+        let (many, wide) = lines_of(w, width)
+        let one = ui.OutlineText {}
+        let size = font.effective_scale()
+        font.set_lines(ui.engine.GlyphMetrics { w: wide, h: one.line * size * many.to_f32(), base: one.ascent * size, cap: one.cap * size }, many)
+    }
+    fn empty(_t: Ruler, font: ui.Font) -> ui.engine.GlyphMetrics { ui.engine.TextSystem.empty(ui.OutlineText {}, font) }
+}
+
+/// How many lines these words take in `width`, and the widest of them.
+priv fn lines_of(words: Vec<f32>, width: f32) -> (u64, f32) {
+    let (many, x, most): (u64, f32, f32) = (1, 0.0, 0.0)
+    for k in 1..words.len() {
+        let w = words[k]
+        if w < 0.0 { many += 1; most = std.f32.max(most, x); x = 0.0; continue }
+        let next = if x > 0.0 { x + words[0] + w } else { w }
+        if next > width + 0.01 && x > 0.0 { many += 1; most = std.f32.max(most, x); next = w }
+        // A word that is longer than a line is broken.
+        while next > width + 0.01 && width > 1.0 { many += 1; most = width; next -= width }
+        x = next
+    }
+    (many, std.f32.max(most, x))
+}
+
+/// Says how high each of them is. After everything is drawn.
+fn measured(a: App, mut v: ui.View<Msg>) {
+    if v.is_probe || v.open.len() > 0 { return }
+    let (some, hugs) = (false, false)
+    for k in 0..a.spots.len() { let at = a.spots[k].stands_at(); if at == HUGS { hugs = true } else if at > 0u32 { some = true } }
+    if !some { return }
+    let ruler = Ruler { words: Map.new() }
+    let i: u64 = 0
+    while i < v.decl.len() {
+        let skip = false
+        // What is in such a component has no say in how high it is.
+        for k in 0..a.spots.len() { if a.spots[k].stands_at().to_u64() == i + 1 { skip = true } }
+        if skip { i = v.decl.end[i].to_u64(); continue }
+        if (v.decl.kind[i] is ui.engine.Kind.Text) && !(v.decl.h[i] is .Fixed { .. }) && v.decl.text_len[i] > 0u32 {
+            let (at, font) = (v.decl.text_at[i], v.decl.font[i])
+            let text = std.text.from_utf8_lossy(v.decl.bytes.view_of()[at.to_u64()..at.to_u64() + v.decl.text_len[i].to_u64()])
+            let words: Vec<f32> = [v.measure_text(" ", font)]
+            let first = true
+            for l in text.split("\n") {
+                if !first { words.push(0.0 - 1.0) }
+                first = false
+                for w in l.split(" ") { words.push(if w == "" { 0.0 } else { v.measure_text(w, font) }) }
+            }
+            ruler.words.insert(at, move words)
+        }
+        i += 1
+    }
+    let laid = ui.engine.Laid.new(v.decl.len())
+    ui.engine.place(v.decl, v.width(), v.height(), ruler, mut laid)
+    for k in 0..a.spots.len() {
+        let at = a.spots[k].stands_at()
+        if at == 0u32 || at == HUGS { continue }
+        let r = laid.target[at.to_u64() - 1]
+        // A hair more: 300 comes out as 299.9999.
+        a.spots[k].say_high(r.h + 0.01)
+    }
+    if !hugs { return }
+    // One in another is told how much there is for it. The outer ones come first.
+    for i in 1..a.pic.nodes.len() {
+        if a.pic.nodes[i].el != .Inside { continue }
+        let tall = around_of(a, i).h
+        for k in 0..a.spots.len() { if a.spots[k].key == a.pic.nodes[i].key && a.spots[k].stands_at() == HUGS { a.spots[k].say_high(tall) } }
+    }
+}

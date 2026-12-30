@@ -166,10 +166,24 @@ Each window has a stream of its own, and its numbers begin at 1. To open it agai
 
 ## When a deed is a step
 
-- When the kept view, so the tree and the states, is another one after it, or when a call that its action made was answered well. What still changes until two seconds after its last call belongs to the same step.
-- Typing, scrolling, sizes and menus alone are none. What was typed goes with the next step.
+- When the kept view, so the tree and the states, is another one after it, or after the answer to a call that it made. What still changes until two seconds after its last call belongs to the same step.
+- A deed that leaves the view as it was is none, also when it did something at a service: one that only fetches again, or a "Save" after which the page is the same. That is seen in the view, not in a list of names.
+- What nobody did is none: a timer, a stream, the answer to a query. Typing, scrolling, sizes and menus alone are none either. What these changed goes with the next step.
+- What was typed and is in no step is kept with the session when it is put down, and when the service stops. It is there again until somebody goes to another step. When the program crashes, only the steps are there.
 - A state that is as the component begins is kept as `""`.
 - A session that no window follows is put down after a minute. It comes back from the step that is shown.
+- In `session_mine`, `last` is what the last step with words did. When more sessions of the list have the same words, all but the oldest get a number: `Opened Garden (2)`.
+
+## Two windows of different size
+
+- One session has one stage, and that has one size: the last one that came, also when another window is used after that.
+- The cheapest right behaviour: the window that somebody uses gives the size. For that a window sends its `Size` deeds again when it comes to the front, or is used after it was not. The service needs nothing for it.
+- Both at their own size at the same time needs a stage for each size, with the same states. That is for step 3.
+
+## When a component crashes
+
+- A trap in Blood, such as an index out of bounds, ends the whole program, also when it is in a task of its own. `catch` does not see it. A happ that is wrong gives a line that says so; a trap is only a mistake in the engine.
+- hero_proc starts the program again after a second. Windows open their stream again and get the session at its last step. It gives up after 10 times in a row in which the program did not run for 30 seconds.
 
 ## Asked of the engine
 
@@ -193,15 +207,10 @@ By the window, later. These are there too:
 | `focus=true` on a field of a page, also on `SecretInput` | `App.focus`, see above. Only of the happ of the window: a component in a session takes no keys away |
 | `Inside` with an id that is only shown later | draws nothing until `App.show` |
 | a `Button` with `full=true` | as wide as the column by itself |
-
-By the window, still open:
-
-| Asked | Why |
-|---|---|
-| `Inside` with `height="fill"` tells the size that it has | it tells the height of the whole page, so the end of a view lies under the edge. The window gives a number |
-| `Stage.words` of closing a dialog or a palette says that, or it is no step | the step is called "off", and that is what the list of earlier sessions shows |
-| a `Button` is as wide as its text needs, also at a part of a point | "Add" becomes "A..." or "Ad" at some places |
-| `label=` on a `Row` or `Box` that can be pressed is its name for a screen reader, also when there are texts in it | the texts are its name |
+| `Inside` with `height="fill"` tells the size that it has | its real height, also with other things above, under and beside it. The window needs no number |
+| `Stage.words` of closing a dialog or a palette says that | "Closed New project"; without a title "Closed a dialog", "Closed a panel" or "Closed the search". "Closed Jobs" and "Moved Jobs" for a component. A row is called by what stands first in it. What would only be a value (on, a number, an id) gives "" |
+| a `Button` is as wide as its text needs, also at a part of a point | yes, in each size; in a row that is too full the others give |
+| `label=` on a `Row` or `Box` that can be pressed is its name for a screen reader, also when there are texts in it | yes, and on a `Column` and a `Text` |
 
 ## The window is a happ too
 

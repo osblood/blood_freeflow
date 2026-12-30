@@ -418,3 +418,70 @@ test "what was forgotten is gone" {
 }
 
 priv fn Rt.shown_all(rt: Rt) -> str { let out = ""; for i in 1..rt.nodes.len() { out.push(rt.text(i, "pos")) }; out }
+
+/// The words for what the node that `says` names does with `act`.
+priv fn words_for(s: Stage, p: Picture, el: E, act: str, d: (u64) -> Deed) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 1..p.nodes.len() { if p.nodes[i].el == el && p.does(i, act) > 0 { out.push(s.words(d(p.does(i, act)))) } }
+    out
+}
+
+test "a step says what a person did, and no value that means nothing" {
+    let s = Stage.new(NOW)
+    s.put("a", folder_of("title = \"Card\"", """
+view main "T"
+state open: bool = true
+state side: bool = true
+state loud: bool = false
+state kind: string = "a"
+state pick: string = ""
+Modal "New project" open=open
+    on close: set open = false
+    Text "x"
+Drawer "" open=side
+    on close: set side = false
+    Text "y"
+Column
+    Switch value<=>loud label="Loud"
+    Switch value<=>loud
+    Segmented ["a", "b"] labels=["Large", "Small"] value<=>kind
+    Table [{id="17", name="Nightly backup", state="running"}, {id="18", name="Index", state="done"}] as j key=j.id
+        on select: set pick = key
+        Col "Name"
+            Text j.name
+        Col "State"
+            Text j.state
+"""), "x", "", "", "")
+    s.tree("a", Map.new())
+    let p = s.picture()
+    assert words_for(s, p, .Modal, "@close", { act => .Do { act, given: [] } }) == ["Closed New project"]
+    assert words_for(s, p, .Drawer, "@close", { act => .Do { act, given: [] } }) == ["Closed a panel"]
+    assert words_for(s, p, .Switch, "@value", { act => .Value { act, v: "true" } }) == ["Loud: on", ""]
+    assert words_for(s, p, .Segmented, "@value", { act => .Value { act, v: "\"b\"" } }) == ["Small"]
+    assert words_for(s, p, .Segmented, "@value", { act => .Value { act, v: "\"zz9\"" } }) == [""]
+    assert words_for(s, p, .Table, "@select", { act => .Value { act, v: "\"18\"" } }) == ["Index"]
+    assert words_for(s, p, .Table, "@next", { act => .Do { act, given: [] } }) == ["Next page"]
+}
+
+test "a palette that closes and a component that goes are called by their names" {
+    let s = Stage.new(NOW)
+    s.put("top", folder_of("title = \"Free\"\nlayout = true", """
+view main "T"
+state finding: bool = true
+state gone: string = ""
+CommandPalette open<=>finding
+Column
+    for c in ui.inside key c.id
+        Inside c.id closable=true movable=true
+            on closed: set gone = c.id
+            on moved: set gone = c.id
+"""), "x", "", "", "")
+    s.put("c4", folder_of("title = \"Jobs\"", "view main \"T\"\nText \"x\"\n"), "x", "", "", "")
+    let inside: Map<str, Vec<str>> = Map.new()
+    inside.insert("top", ["c4"])
+    s.tree("top", inside)
+    let p = s.picture()
+    assert words_for(s, p, .Palette, "@open", { act => .Value { act, v: "false" } }) == ["Closed the search"]
+    assert words_for(s, p, .Inside, "@closed", { act => .Do { act, given: [] } }) == ["Closed Jobs"]
+    assert words_for(s, p, .Inside, "@moved", { act => .Do { act, given: [("x", "0.5"), ("y", "0.5")] } }) == ["Moved Jobs"]
+}

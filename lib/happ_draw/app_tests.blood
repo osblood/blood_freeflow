@@ -498,3 +498,172 @@ test "a page with a table of 500 rows is quick to type in" {
         assert each < 250u64
     }
 }
+
+/// How wide a text is in the letters of a button.
+priv fn letters(text: str, points: f32) -> f32 { ui.engine.TextSystem.line(ui.OutlineText {}, ui.Font { size_pt: points, face: ui.FACE_MEDIUM, explicit_face: true }, std.bytes.of_str(text), 0u32, text.len().to_u32()).w }
+
+test "a button is as wide as its text, in each size and in a row that is too full" {
+    let h = window(App.new(folder_of("""
+    view main "T"
+    state name: string = ""
+    Column gap=2
+        for w in [900.0, 300.3, 151.7, 90.1] key w
+            Row gap=2 width=w
+                TextInput value<=>name placeholder="Name" size=lg width="fill"
+                Button ("Add " + string(w)) size=lg
+                    on click: set name = "a"
+            Row gap=2 width=w
+                Pill "A long word that does not give"
+                Pill "And one more of them"
+                Button ("Keep " + string(w)) icon="plus"
+                    on click: set name = "a"
+                Button ("Small " + string(w)) size=sm
+                    on click: set name = "a"
+    """), "", NOW, true))
+    for (word, points, around) in [("Add", 16.0f32, 40.0f32), ("Keep", 14.0f32, 56.0f32), ("Small", 12.0f32, 24.0f32)] {
+        for w in ["900", "300.3", "151.7", "90.1"] {
+            let name = "$word $w"
+            let r = at(h, name) ?? at(h, "$name.0") ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+            if r.w < letters(name, points) + around { assert "$name ${r.w}" == names_in(h) }
+        }
+    }
+}
+
+test "a component that takes the room that is left is told how high that is" {
+    let s = happ.Stage.new(NOW)
+    s.put("desk", folder_of("""
+    view main "Desk"
+    Column height="fill" width="fill" gap=2 pad=3
+        Text "OverItStandsALineThatIsSoLong AndThatGoesOnAndOnUntilThere AreSomeMoreLinesOfIt" width=300
+        Row gap=2
+            Button "Side" size=lg
+                on click: go main
+        Row width="fill" height="fill" gap=2
+            Inside "a" width=300 height="fill"
+            Inside "b" width="fill" height="fill" closable=true
+        Text "Under it" size=20
+    """), "test", "", "", "")
+    for id in ["a", "b"] { s.put(id, folder_of("""
+    view main "Part"
+    Column height="fill" width="fill" label=("room of " + ui.component)
+        on click: go main
+        Text (ui.component + " " + string(ui.width) + " by " + string(ui.height))
+    """), "test", "", "", "") }
+    let inside: Map<str, Vec<str>> = Map.new()
+    inside.insert("desk", ["a", "b"])
+    s.tree("desk", inside)
+    let h = seen_of(mut s)
+    let seen = s.picture()
+    for _ in 0..3 { wait(mut h, 16); let _ = there(mut h, mut s); back(mut h, mut seen, mut s) }
+    for id in ["a", "b"] {
+        let .Some(room) = at(h, "room of $id") else { assert names_in(h) == id; return }
+        let told = "$id ${(room.w + 0.01).to_u64()} by ${(room.h + 0.01).to_u64()}|"
+        if !shown(h).contains(told) { assert told == shown(h) }
+        assert room.h > 300.0 && room.h < 560.0
+    }
+}
+
+test "what moves, closes and resizes a component lies on nothing that can be pressed" {
+    let s = happ.Stage.new(NOW)
+    s.put("desk", folder_of("""
+    view main "Desk"
+    state n: int = 0
+    Column width="fill" gap=0
+        Stack h=300 w=900
+            Inside "a" x=0 y=0 width=300 height=300 movable=true resizable=true closable=true
+                on closed: set n = 1
+                on moved: set n = 2
+            Inside "b" x=400 y=40 width=300 height=200 movable=true resizable=true closable=true
+                on closed: set n = 1
+                on moved: set n = 2
+        Inside "c" width="fill" closable=true
+            on closed: set n = 1
+        Row height=200 width="fill"
+            Inside "d" width="fill" height="fill" resizable=true closable=true
+                on closed: set n = 1
+                on moved: set n = 2
+    """), "test", "", "", "")
+    for id in ["a", "b", "c", "d"] { s.put(id, folder_of("""
+    view main "Part"
+    Column height="fill" width="fill" label=("all of " + ui.component)
+        on click: go main
+        Text "Some words"
+    """), "test", "", "", "") }
+    let inside: Map<str, Vec<str>> = Map.new()
+    inside.insert("desk", ["a", "b", "c", "d"])
+    s.tree("desk", inside)
+    let h = seen_of(mut s)
+    let seen = s.picture()
+    for _ in 0..3 { wait(mut h, 16); let _ = there(mut h, mut s); back(mut h, mut seen, mut s) }
+    for id in ["a", "b", "c", "d"] {
+        let (x, y) = middle(h, "all of $id")
+        h.input(.Move { x, y })
+        rest(mut h)
+        if at(h, "Close") is .None || (at(h, "Resize") is .Some(_)) != (id != "c") { assert "$id $x $y" == names_in(h) }
+        for hand in ["Move", "Close", "Resize"] {
+            let .Some(r) = at(h, hand) else { continue }
+            for other in ["a", "b", "c", "d"] {
+                let .Some(o) = at(h, "all of $other") else { assert other == names_in(h); return }
+                let over = r.x < o.x + o.w - 0.5 && o.x < r.x + r.w - 0.5 && r.y < o.y + o.h - 0.5 && o.y < r.y + r.h - 0.5
+                if over { assert "$hand of $id lies on $other" == "${r.x} ${r.y} ${r.w} ${r.h}, ${o.x} ${o.y} ${o.w} ${o.h}" }
+            }
+        }
+        // It can be reached: the pointer goes from the component to it, and it stays.
+        h.input(.Move { x: 2.0, y: 690.0 })
+        rest(mut h)
+        if at(h, "Close") is .Some(_) { assert "$id $x $y ${h.model.a.near}" == names_in(h) }
+    }
+}
+
+test "a dialog that was closed is gone from the page after a moment" {
+    let h = window(App.new(folder_of("""
+    view main "T"
+    state open: bool = false
+    Column gap=2
+        Button "Open"
+            on click: set open = true
+    Modal "A question" open=open
+        on close: set open = false
+        Text "What do you need?"
+        Button "No"
+            on click: set open = false
+    """), "", NOW, true))
+    press(mut h, "Open")
+    assert at(h, "What do you need?") is .Some(_)
+    let (x, y) = middle(h, "No")
+    h.input(.Move { x, y })
+    h.input(.Down { x, y })
+    h.input(.Up { x, y })
+    h.redraw()
+    // It fades: 8 milliseconds a frame.
+    assert h.scene.wants_frame_now()
+    let frames: u64 = 0
+    while h.scene.wants_frame_now() && frames < 1000 { let _ = h.frame(8333333); frames += 1 }
+    assert at(h, "What do you need?") is .None && h.scene.slab.shown.fade_texts.len() == 0
+    if frames * 8 > 1000 { assert frames == 0 }
+}
+
+test "what can be pressed is called by its label, also with texts in it" {
+    let h = window(App.new(folder_of("""
+    view main "T"
+    state n: int = 0
+    Column gap=2
+        Row label="Open the planner"
+            on click: set n = n + 1
+            Text "Planner"
+            Text "To-dos and projects"
+        Box label="Open the bank"
+            on click: set n = n + 10
+            Text "Bank"
+        Text ("n is " + string(n))
+    """), "", NOW, true))
+    press(mut h, "Open the planner")
+    press(mut h, "Open the bank")
+    assert shown(h).contains("n is 11")
+}
+
+test "the corner of a component cuts no letter that begins at its edge" {
+    // The letters of a line begin 4 points below its top.
+    let gone = ROUND - std.f32.sqrt(ROUND * ROUND - (ROUND - 4.0) * (ROUND - 4.0))
+    assert gone < 0.5
+}

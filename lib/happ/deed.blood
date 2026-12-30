@@ -163,51 +163,125 @@ priv fn Rt.hushed(rt: Rt, act: u64, name: str) -> Option<str> {
     .None
 }
 
-/// What this does, in a few words, for who reads it later: `Save`, `State: running`.
+/// What this does, in a few words, for who reads it later: `Save`, `State: running`, `Closed New project`.
+/// "" when only a value could be said that means nothing to a person, such as an id.
 pub fn Rt.words_of(rt: Rt, d: Deed) -> str {
     let act = match d { .Do { act, .. } | .Value { act, .. } | .File { act, .. } => act, _ => return "" }
     for x in rt.notices { if rt.toast_act(x.id) == act { return x.label.clone() } }
-    let at: u64 = 0
-    for i in 1..rt.nodes.len() {
-        let s = rt.nodes[i].props
-        for k in s.at..s.at + s.n { if rt.props[k].val is .Action(a) { if a == act && at == 0 { at = i } } }
-    }
+    let (at, does) = rt.seat_of(act, d)
     if at == 0 { for c in rt.commands { if c.act == act { return if c.label == "" { c.keys.clone() } else { c.label.clone() } } }; return "" }
-    let name = short(rt.name_of(at))
-    let given = if d is .Value { v, .. } { let s = rt.said(at, v); if s != "" && rt.nodes[at].el == .TextInput && rt.text(at, "type") == "password" { "" } else { s } } else { "" }
-    if d is .File { path, .. } { let p = path.split("/"); return "${if name == "" { "File" } else { name }}: ${short(p[p.len() - 1])}" }
+    let el = rt.nodes[at].el
+    if d is .File { path, .. } { let p = path.split("/"); let name = short(rt.name_of(at)); return "${if name == "" { "File" } else { name }}: ${short(p[p.len() - 1])}" }
+    if el == .Drawer || el == .Modal || el == .Palette {
+        if does != "@close" && does != "@open" { return short(rt.own_name(at)) }
+        let name = rt.own_name(at)
+        return "Closed ${if name != "" { short(name) } else { match el { .Modal => "a dialog", .Palette => "the search", _ => "a panel" } }}"
+    }
+    if el == .Inside {
+        let title = ""
+        for w in rt.within { if w.id == rt.text(at, "pos") { title = w.title.clone() } }
+        let resized = if d is .Do { given, .. } && rt.nodes[at].props.n > 0 { given.len() > 0 && rt.same_place(at, given) } else { false }
+        return "${if does == "@closed" { "Closed" } else if resized { "Resized" } else { "Moved" }} ${if title == "" { "a component" } else { short(title) }}"
+    }
+    let word = rt.p.syms.names[rt.nodes[at].name].clone()
+    match does {
+        "@prev" => return "Previous page"
+        "@next" => return "Next page"
+        "@all" => return "Select all"
+        "@retry" => return "Try again"
+        _ => {}
+    }
+    if word == "head" && el == .Text { return "Sort by ${short(rt.text(at, "pos"))}" }
+    if word == "row" || word == "card" {
+        // A row is called by what stands first in it.
+        let first = rt.nodes[at].first
+        let name = if word == "row" && first > 0 { rt.words_in(first) } else { "" }
+        if name == "" { name = rt.words_in(at) }
+        if name == "" { return "" }
+        let on = truthy(rt.get(at, if does == "@tick" { "ticked" } else { "opened" }))
+        return "${match does { "@tick" => if on { "Deselected " } else { "Selected " }, "@open" => if on { "Closed " } else { "Opened " }, "@place" | "@move" => "Moved ", _ => "" }}${short(name)}"
+    }
+    let name = short(match el { .Tabs | .Table | .Board | .Tree | .Dag | .Log | .Terminal | .Chart => rt.own_name(at), _ => rt.name_of(at) })
+    let .Value { v, .. } = d else { return name }
+    if el == .TextInput && rt.text(at, "type") == "password" { return name }
+    let (given, plain) = rt.said(at, v)
     if given == "" { return name }
-    if name == "" || rt.nodes[at].el == .Row { return short(given) }
-    "$name: ${short(given)}"
+    if name != "" { return "$name: ${short(given)}" }
+    // Without a name only what the person saw or wrote says something.
+    if plain { "" } else { short(given) }
 }
 
-/// A value as its control calls it.
-priv fn Rt.said(rt: Rt, i: u64, json: str) -> str {
+/// The node with this action, and the name of it there: `@click`. Of several, such as the rows of a table, the one that the deed is about.
+priv fn Rt.seat_of(rt: Rt, act: u64, d: Deed) -> (u64, str) {
+    let id = match d { .Value { v, .. } => rt.plain(v), .Do { given, .. } => { let s = ""; for (n, v) in given { if n == "key" { s = rt.plain(v) } }; s }, _ => "" }
+    let (at, does): (u64, str) = (0, "")
+    for i in 1..rt.nodes.len() {
+        let s = rt.nodes[i].props
+        let word = rt.p.syms.names[rt.nodes[i].name].clone()
+        // A row or a card that this is about.
+        if id != "" && at > 0 && (word == "row" && (rt.text(i, "id") == id || does == "@go" && rt.text(i, "href") == id) || word == "card" && rt.show(rt.get(i, "sid")) == id) && rt.is_in(i, at) { return (i, does) }
+        for k in s.at..s.at + s.n { if rt.props[k].val is .Action(a) { if a == act && at == 0 { at = i; does = rt.p.syms.names[rt.props[k].key].clone() } } }
+    }
+    (at, does)
+}
+
+priv fn Rt.is_in(rt: Rt, i: u64, around: u64) -> bool { let c = rt.nodes[i].up; while c > 0 { if c == around { return true }; c = rt.nodes[c].up }; false }
+
+/// JSON as the text that it stands for.
+priv fn Rt.plain(rt: Rt, json: str) -> str { let _ = rt.now; let p = Picture {}; let v = p.h.parse(mut p.syms, json) ?? Val.Nil; if v is .Rec(_) || v is .List(_) { "" } else { p.show(v) } }
+
+/// Whether a component keeps its corner, so that only its size is another.
+priv fn Rt.same_place(rt: Rt, i: u64, given: Vec<(str, str)>) -> bool {
+    let (x, y) = (num(rt.get(i, "x")), num(rt.get(i, "y")))
+    let near = true
+    for (n, v) in given {
+        let part = std.num.parse_f64(v) ?? 0.0
+        if n == "x" && std.f64.abs(part * rt.wide.to_f64() - x) > 1.0 || n == "y" && std.f64.abs(part * rt.tall.to_f64() - y) > 1.0 { near = false }
+    }
+    near
+}
+
+/// A value as its control calls it, and whether it is only the value: nothing that a person saw or wrote.
+priv fn Rt.said(rt: Rt, i: u64, json: str) -> (str, bool) {
     let p = Picture {}
     let v = p.h.parse(mut p.syms, json) ?? Val.Nil
-    let s = match v { .Bool(b) => return if b { "on" } else { "off" }, .Rec(_) | .List(_) => return "", _ => p.show(v) }
+    if v is .Rec(_) || v is .List(_) { return ("", true) }
+    let s = p.show(v)
     let options = rt.get(i, "options")
     if is_nil(options) { options = rt.get(i, "pos") }
     let labels = rt.get(i, "labels")
     for k in 0..(if options is .List(_) { rt.h.span(options).n } else { 0 }) {
         let x = rt.h.at(options, k)
-        let id = if x is .Rec(_) { rt.show(rt.h.field(x, rt.names.key)) } else { rt.show(x) }
+        let id = if x is .Rec(_) { let q = rt.h.field(x, rt.names.key); rt.show(if is_nil(q) { rt.h.field(x, rt.p.syms.find_id("id")) } else { q }) } else { rt.show(x) }
         if id != s { continue }
         let l = if x is .Rec(_) { rt.show(rt.h.field(x, rt.p.syms.find_id("label"))) } else { rt.show(rt.h.at(labels, k)) }
-        return if l == "" { s } else { l }
+        return if l != "" { (l, false) } else { (s, x is .Rec(_)) }
     }
-    s
+    if v is .Bool(b) { return (if b { "on" } else { "off" }, true) }
+    match rt.nodes[i].el {
+        .TextInput | .TextArea | .DateInput => (s, false)
+        // What is not one of its choices is an id.
+        .Select | .Segmented | .Tabs | .Tree | .Dag | .Table | .Board | .Row | .Box => ("", true)
+        _ => (s, true)
+    }
+}
+
+/// The name that a node has itself.
+priv fn Rt.own_name(rt: Rt, i: u64) -> str {
+    for w in ["label", "pos", "title", "tip"] { let v = rt.get(i, w); if v is .Str(_) { let s = rt.show(v); if s != "" { return s } } }
+    ""
 }
 
 /// What a node is called: its own words, those in it, or those of what is around it.
 priv fn Rt.name_of(rt: Rt, i: u64) -> str {
-    for w in ["label", "pos", "title", "tip"] { let v = rt.get(i, w); if v is .Str(_) { let s = rt.show(v); if s != "" { return s } } }
+    let own = rt.own_name(i)
+    if own != "" { return own }
     let inner = rt.words_in(i)
     if inner != "" { return inner }
     let hint = rt.text(i, "placeholder")
     if hint != "" { return hint }
     let icon = rt.text(i, "icon")
-    if icon != "" { return icon }
+    if icon != "" { return icon.replace("_", " ") }
     // A field stands under its name.
     let c = rt.nodes[i].up
     for _ in 0..3 {
