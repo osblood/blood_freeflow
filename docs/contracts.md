@@ -171,6 +171,7 @@ Each window has a stream of its own, and its numbers begin at 1. To open it agai
 - What nobody did is none: a timer, a stream, the answer to a query. Typing, scrolling, sizes and menus alone are none either. What these changed goes with the next step.
 - What was typed and is in no step is kept with the session when it is put down, and when the service stops. It is there again until somebody goes to another step. When the program crashes, only the steps are there.
 - A state that is as the component begins is kept as `""`.
+- What a state left out (`"+"`: what a service answered, or what is large) is not compared, neither for a step nor for `differs`. A new session begins without it, and nobody did anything.
 - A session that no window follows is put down after a minute. It comes back from the step that is shown.
 - In `session_mine`, `last` is what the last step with words did. When more sessions of the list have the same words, all but the oldest get a number: `Opened Garden (2)`.
 

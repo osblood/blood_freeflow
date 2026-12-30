@@ -58,6 +58,21 @@ test "what a view looks like does not hang on its ids" {
     assert !same_view(a, c)
 }
 
+test "what a state left out is not compared" {
+    let kept = "{\"page\":\"main\",\"states\":{\"scope\":\"todo\",\"asked\":true,\"+\":[\"home\"]},\"parts\":{},\"tables\":{}}"
+    let anew = "{\"page\":\"main\",\"states\":{\"scope\":\"todo\",\"asked\":true,\"home\":{\"mine\":[]}},\"parts\":{},\"tables\":{}}"
+    assert same_state(kept, anew) && same_state(anew, kept)
+    // All else is.
+    assert !same_state(kept, anew.replace("todo", "plan")) && !same_state(kept, anew.replace("main", "reports"))
+    assert !same_state(kept, anew.replace("\"asked\":true,", "")) && !same_state(kept.replace("\"asked\":true,", ""), anew)
+    // What is nothing here and left out there is no difference, and what is nothing here and something there is.
+    assert same_state(kept, anew.replace("\"home\":{\"mine\":[]}", "\"-\":[\"home\"]"))
+    assert !same_state(kept, anew.replace("\"asked\":true", "\"-\":[\"asked\"]"))
+    // A part with nothing but that is as one that is not there.
+    assert same_state(kept, anew.replace("\"parts\":{}", "\"parts\":{\"x1\":{\"+\":[\"rows\"]}}"))
+    assert !same_state(kept, anew.replace("\"parts\":{}", "\"parts\":{\"x1\":{\"open\":true}}"))
+}
+
 test "rights: the highest counts, and a name that is empty has none" {
     let list: Vec<KeptAccess> = [KeptAccess { who: "Ab", right: "read" }, KeptAccess { who: "ab", right: "write" }, KeptAccess { who: "", right: "admin" }]
     assert right_in(list, "ab") is .Some(.Write) && right_in(list, "cd") is .None && right_in(list, "") is .None

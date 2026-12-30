@@ -5,9 +5,18 @@
 namespace freeflow_integration
 
 priv const SPACE: str = "test_freeflow"
-priv const PLANNER: str = "blood_planner/planner"
 priv const PROC: str = "hero_proc/proc"
 priv const TYPED: str = "test_typed"
+
+/// The planner of this Hero, and what stands in it: the one in Blood, or the one it was made from. A page is what one presses,
+/// and how it is called in what the component keeps. `field`: what one presses to have a field for a text.
+priv struct Planner { priv service: str, priv first: str, priv todos: str, priv other: str, priv other_kept: str, priv last: str, priv field: str }
+
+priv fn planner_of(services: Vec<str>) -> Planner {
+    if services.contains("blood_planner") { return Planner { service: "blood_planner", first: "Projects", todos: "todos", other: "Projects", other_kept: "projects", last: "Today", field: "To-dos" } }
+    // This one has no field when it has no projects, so there the search of the processes is opened.
+    Planner { service: "hero_planner", first: "Plan", todos: "todo", other: "Settings", other_kept: "settings", last: "Plan", field: "Search services, jobs, runs…" }
+}
 
 /// What went wrong, in words.
 priv struct Bad { priv what: str }
@@ -87,6 +96,7 @@ priv fn act_of(p: happ.Picture, text: str) -> u64 {
 /// The first field for a text: what it writes to, and what is in it.
 priv fn field(p: happ.Picture) -> (u64, str) {
     for i in 1..p.nodes.len() { if p.nodes[i].el == .TextInput && p.text(i, "type") != "password" && p.does(i, "@value") > 0 { return (p.does(i, "@value"), p.text(i, "value").clone()) } }
+    for i in 1..p.nodes.len() { if p.nodes[i].el == .Palette && p.does(i, "@query") > 0 { return (p.does(i, "@query"), p.text(i, "query").clone()) } }
     (0, "")
 }
 
@@ -133,18 +143,20 @@ priv fn clean() needs { std.sys.Env, std.sys.Net } fails { Bad } { for s in spac
 
 priv fn begin(screen: std.sync.Mutex<Screen>, other: std.sync.Mutex<Screen>) needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Bad } {
     clean()?
-    let space = ask<freeflow.space.Space>("space", "space_make", "{\"req\":{\"name\":\"$SPACE\",\"description\":\"\",\"services\":[\"hero_proc\",\"blood_planner\"],\"theme\":{\"icon\":\"\",\"color\":\"\"}}}")?
+    let services = ask<Vec<freeflow.space.ServiceOffer>>("space", "space_service_offers", "{}")?
+    let of = planner_of([s.name.clone() for s in services])
+    let planner = "${of.service}/planner"
+    let space = ask<freeflow.space.Space>("space", "space_make", "{\"req\":{\"name\":\"$SPACE\",\"description\":\"\",\"services\":[\"hero_proc\",\"${of.service}\"],\"theme\":{\"icon\":\"\",\"color\":\"\"}}}")?
     must(spaces()?.len() == 1, "the space is in the list of who made it")?
     let offers = [o.r#is.clone() for o in ask<Vec<freeflow.space.Offer>>("space", "space_offers", "{\"sid\":${q(space.sid)}}")?]
-    let services = ask<Vec<freeflow.space.ServiceOffer>>("space", "space_service_offers", "{}")?
     must(services.any({ s => s.name == "hero_proc" && s.title != "" && s.title != "hero_proc" && s.components.contains("Processes") }), "the services say their titles and what they have: ${std.text.join(["${s.title} (${std.text.join([c.clone() for c in s.components], ", ")})" for s in services], "; ")}")?
-    must(offers.contains(PLANNER) && offers.contains(PROC) && offers.contains("blood_freeflow/rows") && !offers.contains("hero_router/vaults"), "it offers the components of its services and the layouts, and nothing else")?
-    let begun = ask<freeflow.session.Session>("session", "session_begin", "{\"req\":{\"space_sid\":${q(space.sid)},\"view\":{\"id\":\"top\",\"is\":\"blood_freeflow/free\",\"inside\":[{\"id\":\"proc\",\"is\":\"$PROC\"},{\"id\":\"plan\",\"is\":\"$PLANNER\"}]}}}")?
+    must(offers.contains(planner) && offers.contains(PROC) && offers.contains("blood_freeflow/rows") && !offers.contains("hero_router/vaults"), "it offers the components of its services and the layouts, and nothing else")?
+    let begun = ask<freeflow.session.Session>("session", "session_begin", "{\"req\":{\"space_sid\":${q(space.sid)},\"view\":{\"id\":\"top\",\"is\":\"blood_freeflow/free\",\"inside\":[{\"id\":\"proc\",\"is\":\"$PROC\"},{\"id\":\"plan\",\"is\":\"$planner\"}]}}}")?
     let sid = begun.sid.clone()
     let socket = router_client.router_socket()
     let end: Result<(), Bad> = scope {
         let one = fork { look(socket, sid, screen) }
-        let out: Result<(), Bad> = try { journey(space.sid, sid, screen, other)? }
+        let out: Result<(), Bad> = try { journey(space.sid, sid, of, screen, other)? }
         screen.with { mut s => s.leave = true }
         std.tasks.Task.join_ok(move one)
         out
@@ -152,23 +164,23 @@ priv fn begin(screen: std.sync.Mutex<Screen>, other: std.sync.Mutex<Screen>) nee
     if end is .Err(e) { fail Bad { what: e.what.clone() } }
 }
 
-priv fn journey(space: str, sid: str, screen: std.sync.Mutex<Screen>, other: std.sync.Mutex<Screen>) needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Bad } {
+priv fn journey(space: str, sid: str, of: Planner, screen: std.sync.Mutex<Screen>, other: std.sync.Mutex<Screen>) needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Bad } {
     wait(screen, "both components are in the picture", { s => shows(s.picture, "Planner") && shows(s.picture, "Search services, jobs, runs…") })?
     deed(sid, .Size { key: 0, w: 1600, h: 1000 })?
-    wait(screen, "the planner shows its first page", { s => act_of(s.picture, "Projects") > 0 })?
+    wait(screen, "the planner shows its first page", { s => act_of(s.picture, of.first) > 0 })?
     must(read(sid)?.steps.len() == 1, "drawing and a size are no steps")?
 
     press(sid, screen, "To-dos")?
     wait(screen, "a press on To-dos is step 2, and one can go back", { s => moved(s).now == "2" && moved(s).back && !moved(s).forward })?
     let r = read(sid)?
     must(r.steps[1].component == "plan" && r.steps[1].action != "" && r.steps[1].after == "1", "the step says which component, and what: “${r.steps[1].action}”")?
-    must(r.steps[1].r#view.inside[1].state.contains("todos") && r.steps[1].r#view.inside[0].state == "", "the step has the page of the planner, and nothing of the other one")?
+    must(r.steps[1].r#view.inside[1].state.contains("\"${of.todos}\"") && r.steps[1].r#view.inside[0].state == "", "the step has the page of the planner, and nothing of the other one")?
 
     must(go(sid, "back")? == "1", "back is step 1")?
     wait(screen, "going back shows the first page again", { s => moved(s).now == "1" && moved(s).forward && !moved(s).back })?
     must(go(sid, "forward")? == "2", "forward is step 2 again")?
     let _ = go(sid, "back")?
-    press(sid, screen, "Projects")?
+    press(sid, screen, of.other)?
     wait(screen, "another press after going back is a new branch, step 3", { s => moved(s).now == "3" && !moved(s).forward })?
     must(read(sid)?.steps[2].after == "1" && read(sid)?.steps.len() == 3, "the branch before it is still there")?
 
@@ -180,7 +192,7 @@ priv fn journey(space: str, sid: str, screen: std.sync.Mutex<Screen>, other: std
     let _ = ask<str>("session", "view_set", "{\"req\":{\"sid\":${q(sid)},\"component\":\"top\",\"is\":\"blood_freeflow/sidebar\"}}")?
     wait(screen, "another layout", { s => moved(s).now == "6" && moved(s).differs })?
     let r = read(sid)?
-    must(r.steps[5].r#view.r#is == "blood_freeflow/sidebar" && r.steps[5].r#view.inside.len() == 2 && r.steps[5].r#view.inside[1].state.contains("projects"), "what stands in it is as it was")?
+    must(r.steps[5].r#view.r#is == "blood_freeflow/sidebar" && r.steps[5].r#view.inside.len() == 2 && r.steps[5].r#view.inside[1].state.contains("\"${of.other_kept}\""), "what stands in it is as it was")?
 
     let _ = ask<bool>("session", "session_keep", "{\"sid\":${q(sid)}}")?
     wait(screen, "this view is the start of the space now", { s => !moved(s).differs })?
@@ -191,7 +203,7 @@ priv fn journey(space: str, sid: str, screen: std.sync.Mutex<Screen>, other: std
         let two = fork { look(socket, sid, other) }
         let out: Result<(), Bad> = try {
             wait(other, "a second window sees the same", { s => moved(s).now == "6" && shows(s.picture, "Planner") })?
-            press(sid, other, "To-dos")?
+            press(sid, other, of.field)?
             wait(screen, "what is done in one window comes to the other", { s => moved(s).now == "7" })?
         }
         other.with { mut s => s.leave = true }
@@ -239,19 +251,26 @@ priv fn typed(screen: std.sync.Mutex<Screen>) needs { std.sys.Env, std.sys.Net, 
 
 /// A session at the router of this Hero as somebody else, and what the service that runs says to them. The router
 /// makes such a session for a caller of another Hero too. Nobody gets a right by it, and it is closed again.
-priv fn stranger() needs { std.sys.Env, std.sys.Net, std.sys.Stdio } fails { Bad } {
-    let someone = "7e57000000000000000000000000000000000001"
+/// `there`: the name of another Hero, whose Freeflow is called then, with this Hero between. "" is this one.
+priv fn stranger(there: str) needs { std.sys.Env, std.sys.Net, std.sys.Stdio } fails { Bad } {
     let router = "7e57000000000000000000000000000000000000000000000000000000000001"
-    refused_as("somebody without a name", rpcbin.LocalSession { service: freeflow.NAME, anonymous: true })?
-    refused_as("a person that this Hero does not know", rpcbin.LocalSession { service: freeflow.NAME, user_key: .Some(someone) })?
-    refused_as("another Hero that this one does not know", rpcbin.LocalSession { service: freeflow.NAME, router_key: .Some(router) })?
+    let someone = "7e57000000000000000000000000000000000001"
+    if there != "" {
+        let clients: Vec<rpcbin.ClientVersion> = [rpcbin.ClientVersion { service: freeflow.NAME, commit: rpcbin.Bin { bytes: Vec.filled(20, 0) } }]
+        refused_as("somebody without a name, who comes through this Hero to $there", there, rpcbin.LocalSession { service: freeflow.NAME, hero: .Some(there.clone()), clients: clients.clone(), anonymous: true })?
+        refused_as("a person that nobody knows, who comes through this Hero to $there", there, rpcbin.LocalSession { service: freeflow.NAME, hero: .Some(there.clone()), clients, user_key: .Some(someone) })?
+        return
+    }
+    refused_as("somebody without a name", "local", rpcbin.LocalSession { service: freeflow.NAME, anonymous: true })?
+    refused_as("a person that this Hero does not know", "local", rpcbin.LocalSession { service: freeflow.NAME, user_key: .Some(someone) })?
+    refused_as("another Hero that this one does not know", "local", rpcbin.LocalSession { service: freeflow.NAME, router_key: .Some(router) })?
 }
 
 priv fn said_by<T>(r: Result<T, rpcbin.Fault>) -> str { match r { .Ok(_) => "answered", .Err(rpcbin.Fault { text, .. }) => text.clone() } }
 
-priv fn refused_as(who: str, ask: rpcbin.LocalSession) needs { std.sys.Env, std.sys.Net, std.sys.Stdio } fails { Bad } {
+priv fn refused_as(who: str, there: str, ask: rpcbin.LocalSession) needs { std.sys.Env, std.sys.Net, std.sys.Stdio } fails { Bad } {
     let info = try { provide { rpcbin.Sessions.Remote(rpcbin.router()) } { rpcbin.Sessions.session_open_local(ask)? } } catch { rpcbin.Fault { text, .. } => fail Bad { what: "$who: hero_router gives no session: $text" } }
-    let peer = rpcbin.Peer { service: freeflow.NAME, path: rpcbin.socket_of(freeflow.NAME), session: info.rpc_session.bytes.clone() }
+    let peer = rpcbin.Peer { service: freeflow.NAME, path: rpcbin.socket_of(freeflow.NAME).replace("/local/", "/$there/"), session: info.rpc_session.bytes.clone() }
     let said: Vec<str> = []
     provide { freeflow.space.SpaceApi.Remote(peer), freeflow.session.SessionApi.Remote(peer) } {
         said.push(said_by(try freeflow.space.SpaceApi.space_mine()))
@@ -260,14 +279,60 @@ priv fn refused_as(who: str, ask: rpcbin.LocalSession) needs { std.sys.Env, std.
         said.push(said_by(try freeflow.session.SessionApi.session_act(freeflow.session.SessionActReq { sid: "1", deed: "{}" })))
     }
     for m in freeflow.rpc_methods(freeflow.NAME) {
-        if !m.stream { continue }
+        // hero_router has no streams of another Hero on a binary socket.
+        if !m.stream || there != "local" { continue }
         let stream: Result<(), rpcbin.Fault> = try { let l = rpcbin.listen(peer, m.id, [("sid", "1")], "")?; rpcbin.Listening.close(move l) }
         said.push(said_by(stream))
     }
     let shut = provide { rpcbin.Sessions.Remote(rpcbin.router()) } { rpcbin.Sessions.session_close(info.rpc_session) catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("  the session of $who stays until it ends by itself: $text"); false } } }
     must(!info.box && !info.admin, "hero_router says of $who: not this Hero, no admin")?
     must(shut, "the session of $who is closed again")?
-    must(said.len() == 5 && said.all({ s => s == "Freeflow is only for the admins of this Hero for now" }), "the service refuses them 4 methods and the stream: “${said[0]}”")?
+    must(said.len() == (if there == "local" { 5 } else { 4 }) && said.all({ s => if there == "local" { s == "Freeflow is only for the admins of this Hero for now" } else { s != "answered" && s != "" } }), "they are refused 4 methods${if there == "local" { " and the stream" } else { "" }}: “${std.text.join(said, "”, “")}”")?
+}
+
+/// Freeflow for the Hero with this router key, which `taken_away.py` made up and gave all rights: a session at hero_router.
+priv fn as_hero(key: str) -> rpcbin.Peer needs { std.sys.Env, std.sys.Net } fails { Bad } {
+    let info = try { provide { rpcbin.Sessions.Remote(rpcbin.router()) } { rpcbin.Sessions.session_open_local(rpcbin.LocalSession { service: freeflow.NAME, router_key: .Some(key.clone()) })? } } catch { rpcbin.Fault { text, .. } => fail Bad { what: "hero_router gives no session: $text" } }
+    rpcbin.Peer { service: freeflow.NAME, path: rpcbin.socket_of(freeflow.NAME), session: info.rpc_session.bytes.clone() }
+}
+
+/// A stream of that Hero, which is open while its right is taken away. It says when it is open and when it ends.
+priv fn follow_as(key: str) needs { std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Bad } {
+    let peer = as_hero(key)?
+    try {
+        provide { freeflow.space.SpaceApi.Remote(peer), freeflow.session.SessionApi.Remote(peer) } {
+            let space = freeflow.space.SpaceApi.space_make(freeflow.space.SpaceCreateReq { name: "${SPACE}_right", description: "", services: ["hero_proc"], theme: freeflow.space.Theme { icon: "", color: "" } })?
+            let s = freeflow.session.SessionApi.session_begin(freeflow.session.SessionBeginReq { space_sid: space.sid.clone(), r#view: .Some(freeflow.space.Component { id: "proc", r#is: PROC, state: "" }) })?
+            for m in freeflow.rpc_methods(freeflow.NAME) {
+                if !m.stream { continue }
+                let l = rpcbin.listen(peer, m.id, [("sid", s.sid.clone())], "")?
+                std.sys.Stdio.eprintln("open")
+                let from = std.sys.Clock.wall().ns
+                let last = ""
+                let end: Result<(), rpcbin.Fault> = try { while rpcbin.Listening.next(mut l)? is .Some(e) { last = "${e.name} ${if e.name == "session.over" { e.json.clone() } else { "" }}" } }
+                rpcbin.Listening.close(move l)
+                std.sys.Stdio.eprintln("ended after ${(std.sys.Clock.wall().ns - from) / 1000000} ms, the last thing was: $last${if end is .Err(f) { ", ${f.text}" } else { "" }}")
+            }
+            // Every service keeps who a session is for 30 s (lib/rpcbin).
+            let over = std.sys.Clock.wall().ns
+            let said = "answered"
+            while said == "answered" && std.sys.Clock.wall().ns - over < 40000000000 {
+                said = said_by(try freeflow.space.SpaceApi.space_mine())
+                std.tasks.sleep(std.time.millis(200)) ?? ()
+            }
+            std.sys.Stdio.eprintln("a call ${(std.sys.Clock.wall().ns - over) / 1000000} ms after that: $said")
+        }
+    } catch { rpcbin.Fault { text, .. } => fail Bad { what: text.clone() } }
+}
+
+priv fn clean_as(key: str) needs { std.sys.Env, std.sys.Net, std.sys.Stdio } fails { Bad } {
+    let peer = as_hero(key)?
+    try {
+        provide { freeflow.space.SpaceApi.Remote(peer) } {
+            for s in freeflow.space.SpaceApi.space_mine()? { if s.name.starts_with(SPACE) { let _ = freeflow.space.SpaceApi.space_drop(s.sid)? } }
+            std.sys.Stdio.eprintln("${freeflow.space.SpaceApi.space_mine()?.len()} spaces left")
+        }
+    } catch { rpcbin.Fault { text, .. } => fail Bad { what: text.clone() } }
 }
 
 /// After the service began again.
@@ -286,7 +351,7 @@ priv fn go_on(screen: std.sync.Mutex<Screen>) needs { std.sys.Env, std.sys.Net, 
             wait(screen, "and what was typed is still there", { s => field(s.picture).1 == TYPED })?
             must(go(sid, "back")? == "6", "back is step 6")?
             wait(screen, "and the window shows it", { s => moved(s).now == "6" && moved(s).forward })?
-            press(sid, screen, "Today")?
+            press(sid, screen, planner_of(all[0].services).last)?
             wait(screen, "a press is step 8", { s => moved(s).now == "8" })?
             let _ = ask<bool>("session", "session_drop", "{\"sid\":${q(sid)}}")?
             wait(screen, "the window hears that the session was deleted", { s => s.over is .Some(why) && why.contains("deleted") })?
@@ -305,13 +370,13 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let screen = std.sync.Mutex.new(Screen {})
         let other = std.sync.Mutex.new(Screen {})
-        let code = run(if args.len() > 0 { args[0].clone() } else { "" }, screen, other)
+        let code = run(if args.len() > 0 { args[0].clone() } else { "" }, if args.len() > 1 { args[1].clone() } else { "" }, screen, other)
         let _ = std.sync.Mutex.into_inner(move other)
         let _ = std.sync.Mutex.into_inner(move screen)
         code
     }
 }
 
-priv fn run(what: str, screen: std.sync.Mutex<Screen>, other: std.sync.Mutex<Screen>) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
-    try { ready()?; match what { "begin" => begin(screen, other)?, "typed" => typed(screen)?, "go_on" => go_on(screen)?, "stranger" => stranger()?, "clean" => clean()?, _ => fail Bad { what: "begin, typed, go_on, stranger or clean" } }; 0 } catch { Bad { what: why } => { std.sys.Stdio.eprintln("WRONG: $why"); 1 } }
+priv fn run(what: str, there: str, screen: std.sync.Mutex<Screen>, other: std.sync.Mutex<Screen>) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    try { ready()?; match what { "begin" => begin(screen, other)?, "typed" => typed(screen)?, "go_on" => go_on(screen)?, "stranger" => stranger(there)?, "follow_as" => follow_as(there)?, "clean_as" => clean_as(there)?, "clean" => clean()?, _ => fail Bad { what: "begin, typed, go_on, stranger, follow_as, clean_as or clean" } }; 0 } catch { Bad { what: why } => { std.sys.Stdio.eprintln("WRONG: $why"); 1 } }
 }

@@ -143,7 +143,42 @@ pub fn replace_in(mut v: freeflow.space.Component, id: str, by: freeflow.space.C
 
 /// Whether two views show the same: all of it but the ids.
 pub fn same_view(a: freeflow.space.Component, b: freeflow.space.Component) -> bool {
-    if a.r#is != b.r#is || a.place != b.place || a.form != b.form || a.state != b.state || a.inside.len() != b.inside.len() { return false }
+    if a.r#is != b.r#is || a.place != b.place || a.form != b.form || !same_state(a.state, b.state) || a.inside.len() != b.inside.len() { return false }
     for i in 0..a.inside.len() { if !same_view(a.inside[i], b.inside[i]) { return false } }
     true
+}
+
+/// Whether two states of a component are the same. What one of them left out, because a service answered it or because it is large, is
+/// not compared: the other one can have it as it begins, and then nobody did anything. Such names stand in "+", in each record of
+/// states, and the names of what is nothing in "-" (lib/happ/state.blood).
+pub fn same_state(a: str, b: str) -> bool {
+    if a == b { return true }
+    if a == "" || b == "" || !(a.contains("\"+\"") || b.contains("\"+\"")) { return false }
+    let x = std.json.Value.parse(a) catch { std.json.Bad { .. } => return false }
+    let y = std.json.Value.parse(b) catch { std.json.Bad { .. } => return false }
+    alike(x, y)
+}
+
+priv fn alike(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a, b) {
+        (.Object { keys: ka, .. }, .Object { keys: kb, .. }) => {
+            let out = names_in(a, "+")
+            for n in names_in(b, "+") { out.push(n.clone()) }
+            for n in names_in(a, "-") { if !out.contains(n) && !names_in(b, "-").contains(n) { return false } }
+            for n in names_in(b, "-") { if !out.contains(n) && !names_in(a, "-").contains(n) { return false } }
+            // A record that is not there is one without anything in it.
+            let none = std.json.Value.parse("{}") catch { std.json.Bad { .. } => return false }
+            for i in 0..ka.len() { let k = ka[i].clone(); if k != "+" && k != "-" && !out.contains(k) && !(match (a.get_view(k), b.get_view(k)) { (.Some(x), .Some(y)) => alike(x, y), (.Some(x), .None) => alike(x, none), _ => false }) { return false } }
+            for i in 0..kb.len() { let k = kb[i].clone(); if k != "+" && k != "-" && !out.contains(k) && !(match (a.get_view(k), b.get_view(k)) { (.None, .Some(y)) => alike(none, y), _ => true }) { return false } }
+            true
+        }
+        _ => a == b
+    }
+}
+
+/// The names in the list `list` of a record of states.
+priv fn names_in(v: std.json.Value, list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(list) is .Some(.List { items }) { for i in 0..items.len() { if items[i] is .Str { value } { out.push(value.clone()) } } }
+    out
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A session that ends the program each time it is worked on, and another one beside it. For run.sh, after `begin`.
 The released program has no way to make it fail. So this waits until the record of the running program says that it works
-on the bad session, and sends the signal of a failure just then: the process is held still while the record is read."""
+on the bad session, and ends it just then: the process is held still while the record is read."""
 import http.client, json, os, pathlib, signal, socket, subprocess, sys, threading, time
 
 HOME = os.path.expanduser("~")
@@ -82,6 +82,7 @@ def fail_in(sid):
     old, end = process(), time.time() + 60
     while time.time() < end:
         os.kill(old, signal.SIGSTOP)
+        hit = False
         try:
             hit = at_work() == sid
             if hit:
@@ -89,9 +90,10 @@ def fail_in(sid):
                 time.sleep(0.02)
                 hit = at_work() == sid
             if hit:
-                os.kill(old, signal.SIGABRT)
+                # Not SIGABRT: that is only heard when the process goes on, and by then it can work on the other session.
+                os.kill(old, signal.SIGKILL)
         finally:
-            os.kill(old, signal.SIGCONT)
+            if not hit: os.kill(old, signal.SIGCONT)
         if hit:
             wait("the program fails while it works on the bad session, and hero_proc starts it again", lambda: process() not in (None, old))
             return

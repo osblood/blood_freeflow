@@ -8,8 +8,8 @@ Package {
         Dep { name: "command_line" },
         Dep { name: "router_client", caps: [.Env, .Net] },
         Dep { name: "happ", caps: [.Fs] },
-        Dep { name: "store", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "store", caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
-        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
     ]
 }

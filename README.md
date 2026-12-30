@@ -13,7 +13,7 @@ It is made in steps. Each step is something a person can use. The first one is u
 ```bash
 make run               # build and install hfreeflow, and start it under hero_proc
 make test              # unit tests
-make test-integration  # the service that runs here, with components of hero_proc and blood_planner
+make test-integration  # the service that runs here, with components of hero_proc and of its planner
 make app-run           # build and open the window
 ```
 

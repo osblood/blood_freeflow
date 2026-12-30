@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""The main work in the window, on the real Freeflow of this Hero, in a window that is not on the screen.
+"""The main work in the window, on the real Freeflow of a Hero, in a window that is not on the screen.
 
-    window_test.py PROGRAM [FOLDER]     FOLDER: where pictures go
+    window_test.py PROGRAM [FOLDER] [--hero NAME]     FOLDER: where pictures go. NAME: as hero_router of this computer calls
+                                                      another Hero, on which this one may do everything. Else this computer
 
 It works as a person that does not exist, so nobody signs in and nothing goes to the ledger. It makes a space whose name starts
 with test_, uses three components in it, and takes away the space and what it kept of that person.
@@ -14,6 +15,8 @@ from blood_ui import Ui, Refused
 
 WINDOW, SPACE = "test_freeflow_ui", f"test_window_{os.getpid()}"
 PERSON = f"7e57{os.getpid():036x}"
+# The Hero: how it stands in a path, and in the window. What the page To-dos of its planner says, the one in Blood or the older one.
+HERO, TITLE, TODOS = "local", "This computer", "What has to be done?"
 KEPT = os.path.expanduser(os.environ.get("PATH_VAR") or "~/hero/var") + "/hfreeflow_ui/kept.json"
 
 
@@ -96,11 +99,18 @@ def use(w):
     w.sees("No Heroes yet")
     w.picture("no_heroes")
     w.click("Add a Hero")
-    w.click("Add This computer")
+    if HERO != "local": w.write("Find one of", TITLE)
+    w.click(f"Add {TITLE}")
     w.sees("New space")
     w.click("New space")
     w.write("What is it about?", SPACE)
-    for s in ("Router", "Processes", "Planner"): w.click(s)
+    for s in ("Router", "Processes", "Planner"):
+        # A Hero with many services shows only the first ones.
+        if w.lines("text field", "Find one of"):
+            w.click("Find one of", "text field")
+            w.ui("ui_key", keys=["cmd+a"])
+            w.ui("ui_type", text=s)
+        w.click(s)
     w.picture("new_space")
     w.click("Make the space")
     w.sees("Nothing here yet")
@@ -117,13 +127,13 @@ def use(w):
     w.menu("Layout", "Sidebar")
     w.menu("Layout", "Rows")
     w.click("To-dos")
-    w.sees("What has to be done?")
+    w.sees(TODOS)
     w.picture("rows")
     w.click("Back")
-    w.lacks("What has to be done?")
+    w.lacks(TODOS)
     assert w.can("Forward")
     w.click("Forward")
-    w.sees("What has to be done?")
+    w.sees(TODOS)
     w.until(lambda: not w.can("Forward"), "Forward did not go forward")
     # Typing shows at once, and the Hero follows.
     w.click("Search")
@@ -175,7 +185,7 @@ def use(w):
     w.click("Back to your Heroes")
     remove(w)
     # And the Hero goes off the list.
-    w.menu("More about This computer", "Remove from the list")
+    w.menu(f"More about {TITLE}", "Remove from the list")
     w.click("Remove", last=True)
     w.sees("No Heroes yet")
 
@@ -199,7 +209,7 @@ class Router(http.client.HTTPConnection):
 
 def ask(method, service="blood_freeflow", domain="space", **params):
     c = Router()
-    c.request("POST", f"/local/{service}/api/{domain}/rpc", json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}), {"Content-Type": "application/json"})
+    c.request("POST", f"/{HERO}/{service}/api/{domain}/rpc", json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}), {"Content-Type": "application/json"})
     answer = json.loads(c.getresponse().read())
     c.close()
     if "result" not in answer: raise RuntimeError(f"{method}: {answer.get('error')}")
@@ -235,11 +245,19 @@ def forget():
 
 
 if __name__ == "__main__":
+    if "--hero" in sys.argv:
+        at = sys.argv.index("--hero")
+        name = sys.argv[at + 1]
+        del sys.argv[at:at + 2]
+        TITLE = next((r["remote"].get("label") or name for r in ask("remote_view_list", "hero_router", "remoting") if r["remote"]["name"] == name), "")
+        if not TITLE: sys.exit(f"hero_router of this computer knows no Hero {name}")
+        HERO = name
     if len(sys.argv) not in (2, 3): sys.exit(__doc__)
     # Broken off from outside, it cleans up too.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("broken off"))
     before, began = subprocess.run(["pbpaste"], capture_output=True).stdout, time.time()
     sweep()
+    if "blood_planner" not in ask("space_services"): TODOS = "All to-dos"
     try:
         with Ui() as ui:
             w = Window(ui, os.path.abspath(sys.argv[1]), sys.argv[2] if len(sys.argv) == 3 else "")
