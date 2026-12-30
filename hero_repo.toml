@@ -1,0 +1,29 @@
+# hero_repo.toml — blood_freeflow
+
+name        = "blood_freeflow"
+display     = "Blood Freeflow"
+description = "Freeflow, native, written in Blood: connect to your Heroes, open a space, and use the components in it."
+status      = "construction"
+forge_org   = "blood_code"
+forge_repo  = "blood_freeflow"
+forge_repo_branch = "development"
+
+services = []
+
+[[content]]
+name         = "blood_freeflow_docs"
+path         = "docs"
+display      = "blood_freeflow Docs"
+description  = "Collection marker over the blood_freeflow books."
+status       = "ok"
+content_type = "hero_collection"
+dependencies = []
+
+[[content]]
+name         = "blood_freeflow_specs"
+path         = "docs/blood_freeflow_specs"
+display      = "Blood Freeflow Specifications"
+description  = "How Freeflow works, and the steps in which it is made."
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []
