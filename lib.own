@@ -1,4 +1,5 @@
 # The libraries of this repo itself, in Git here. `make libs` does not take or change them.
 happ
 happ_draw
+happ_scenes
 router_client

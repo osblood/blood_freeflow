@@ -12,6 +12,8 @@ pub struct Look {
     pub sideways: bool = false
     /// An entry of a navigation: its words take the room, so that a count stands at the end.
     pub entry: bool = false
+    /// A button that is as wide as the column it stands in.
+    pub full: bool = false
     pub hands: bool = false
     /// Lies on the page as a card of the native controls does.
     pub card: bool = false
@@ -34,8 +36,12 @@ pub fn color_of(tone: str) -> hero.core.Color {
     }
 }
 
+/// `#rgb`, `#rrggbb`, `#rrggbbaa`: a color as it is, by day and by night.
+priv fn own_color(s: str) -> Option<hero.core.RgbaColor> { if !s.starts_with("#") { return .None }; let c = hero.core.PickerColor.from_hex(s)?; .Some(c.linear()) }
+
 /// The ink of a text with this tone.
 pub fn ink_of(tone: str, t: hero.theme.Theme) -> Option<hero.core.RgbaColor> {
+    if own_color(tone) is .Some(c) { return .Some(c) }
     match tone {
         "" | "text" => .None
         "mut" | "neutral" | "default" | "quiet" => .Some(t.muted)
@@ -45,6 +51,7 @@ pub fn ink_of(tone: str, t: hero.theme.Theme) -> Option<hero.core.RgbaColor> {
 }
 
 pub fn ground_of(name: str, t: hero.theme.Theme) -> Option<hero.core.RgbaColor> {
+    if own_color(name) is .Some(c) { return .Some(c) }
     match name {
         "" | "clear" | "none" => .None
         "surface" | "card" => .Some(t.surface)
@@ -128,6 +135,7 @@ priv fn look_of(p: happ.Picture, i: u64, t: hero.theme.Theme) -> Look {
             "max_h" | "max_height" => { let (a, _) = size_of(p.show(v)); k.max_h = a }
             "grow" => k.grow = happ.truthy(v) || happ.num(v) > 0.0
             "fill" => k.fill = happ.truthy(v) || happ.num(v) > 0.0
+            "full" => k.full = n.el == .Button && happ.truthy(v)
             "wrap" => k.wrap = happ.truthy(v)
             "hidden" => k.hidden = happ.truthy(v)
             "nowrap" => k.nowrap = happ.truthy(v)
@@ -142,7 +150,7 @@ priv fn look_of(p: happ.Picture, i: u64, t: hero.theme.Theme) -> Look {
             "bg" | "surface" => { let s = p.show(v); k.bg = ground_of(s, t); if name == "surface" { k.card = s == "card"; k.radius = if k.card { t.capped(t.radius * 3.0) } else { 12.0 } } }
             "hover_bg" => { let s = p.show(v); k.hover = if s == "soft" { .Some(t.soft(.Accent, true)) } else { ground_of(s, t) } }
             "hover_border" => k.rim = .Some(t.role(color_of(p.show(v))).color)
-            "border" => { let s = p.show(v); k.border = if s == "true" { .Some(t.border) } else if s == "false" || s == "" { .None } else { .Some(t.role(color_of(s)).color) } }
+            "border" => { let s = p.show(v); k.border = if s == "true" { .Some(t.border) } else if s == "false" || s == "" { .None } else { .Some(own_color(s) ?? t.role(color_of(s)).color) } }
             "radius" => k.radius = happ.num(v).to_f32()
             "line" => k.line = happ.num(v).to_f32()
             "color" => k.color = ink_of(p.show(v), t)

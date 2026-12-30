@@ -135,7 +135,9 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
         for o in a.pic.overs { over(a, n, o, mut v) }
         if a.held is .Some(h) { carried(a, n, h, mut v) }
         if a.tip is .Some((text, rect)) { hero.tooltip(mut v, "tip", text, t, hero.Popover { anchor: rect, placement: .Top }, .NoTip) }
-        if a.pic.overs.len() == 0 { notices(a, mut v) }
+        let free = true
+        for o in a.pic.overs { if a.pic.nodes[o].el != .Menu || a.menu_of == a.pic.nodes[o].key { free = false } }
+        if free { notices(a, mut v) }
         for c in a.pic.commands { if c.over == 0 { shortcut(c, mut v) } }
     }
     if a.hangs() { v.on_click(.Beside); v.describe_label("Page") }
@@ -199,7 +201,7 @@ fn stacked(a: App, n: Vec<f32>, i: u64, w: f32, tall: bool, mut v: ui.View<Msg>)
     let center = a.looks[i].align == 2u8 || a.looks[i].align == 3u8
     while c > 0 {
         let k = a.looks[c]
-        if !k.hidden { one(a, n, c, if (center || hugs(a.pic.nodes[c].el) && !around(a, c)) && !k.fill { std.f32.min(w, own_width(n, c, k, w)) } else { set_width(k, w) }, tall && (k.grow || k.h < 0.0 || k.scroll && k.max_h == 0.0), mut v) }
+        if !k.hidden { one(a, n, c, if (center || hugs(a.pic.nodes[c].el) && !around(a, c)) && !k.fill && !k.full { std.f32.min(w, own_width(n, c, k, w)) } else { set_width(k, w) }, tall && (k.grow || k.h < 0.0 || k.scroll && k.max_h == 0.0), mut v) }
         c = a.pic.nodes[c].next
     }
 }
@@ -498,7 +500,7 @@ pub fn one(a: App, n: Vec<f32>, i: u64, w: f32, tall: bool, mut v: ui.View<Msg>)
         .Column | .Scroll => column(a, n, i, w, tall, mut v)
         .Box => if k.sideways { boxed(a, n, i, w, tall, mut v) } else { column(a, n, i, w, tall, mut v) }
         .Stack => { v.stack(key, box_of(k, w, tall, t, mut v)) { mut v => heap(a, n, i, w - k.left - k.right, tall, mut v) } }
-        .Inside => inside(a, n, i, w, tall, mut v)
+        .Inside => inside(a, n, i, w, tall, 0.0, mut v)
         .Grid => grid(a, n, i, w, mut v)
         .Text => {
             let s = label_of(a, i)
@@ -708,6 +710,7 @@ priv fn input(a: App, i: u64, w: f32, mut v: ui.View<Msg>) {
         if hush { hero.input(mut v, "text", hint, value, t, spec) { move text => .Type { act, text: move text, hush: true } } }
         else if find { hero.search_field(mut v, "text", hint, value, t, spec) { move text => .Type { act, text: move text, hush: false } } }
         else { hero.input(mut v, "text", hint, value, t, spec) { move text => .Type { act, text: move text, hush: false } } }
+        if a.first == a.pic.nodes[i].key { std.sync.Atomic.store(a.first_at, v.scope_id().child("text").child("edit").bits, .Relaxed) }
         let enter = a.pic.does(i, "@enter")
         if enter > 0 && value != "" { v.key(.Enter, ui.Mods {}, if hush { .Do { act: enter } } else { .Say { act: enter, text: value.clone() } }) }
     }

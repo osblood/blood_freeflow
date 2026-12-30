@@ -1,6 +1,6 @@
 Workspace {
     toolchain: "0.0.26"
-    members: ["bin", "server", "integration_test", "integration_test/pictures", "lib/rpcbin", "lib/store", "lib/command_line", "lib/router_client", "lib/happ", "lib/happ_draw", "lib/ui_debug_api", "lib/ui_debug", "lib/hero_core", "lib/hero_theme", "lib/hero", "lib/hero_scene", "lib/hero_capture", "ui"]
+    members: ["bin", "server", "integration_test", "integration_test/pictures", "lib/rpcbin", "lib/store", "lib/command_line", "lib/router_client", "lib/happ", "lib/happ_draw", "lib/happ_scenes", "lib/ui_debug_api", "lib/ui_debug", "lib/hero_core", "lib/hero_theme", "lib/hero", "lib/hero_scene", "lib/hero_capture", "ui"]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] },
     ]

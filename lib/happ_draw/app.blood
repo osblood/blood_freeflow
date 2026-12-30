@@ -129,6 +129,10 @@ pub struct App {
     /// The width that the window was drawn with; the happ is laid out anew when it changed.
     pub width: std.sync.Atomic<u32>
     pub height: std.sync.Atomic<u32>
+    /// The field of the page that gets the keys when the page opens, where it was drawn, and whether it got them. 0: none.
+    first: u64 = 0
+    first_at: std.sync.Atomic<u64>
+    priv first_done: bool = false
     /// The room that is left around the page.
     pub inset: ui.Insets = usual_inset()
 }
@@ -144,7 +148,7 @@ pub fn App.new_themed(move f: happ.Folder, address: str, now: i64, dark: bool, t
     let about = f.about.clone()
     let rt = happ.Rt.new(move f.prog, if address == "" { about.entry.clone() } else { address.clone() }, now)
     rt.dark = dark
-    let a = App { about, rt: move rt, theme: theme.clone(), width: std.sync.Atomic.new(1240u32), height: std.sync.Atomic.new(820u32) }
+    let a = App { about, rt: move rt, theme: theme.clone(), width: std.sync.Atomic.new(1240u32), height: std.sync.Atomic.new(820u32), first_at: std.sync.Atomic.new(0u64) }
     a.renew()
     move a
 }
@@ -269,7 +273,8 @@ priv fn App.join(mut a: App) {
         let id = j.pic.text(i, "pos")
         let who: u64 = 0
         for k in 0..a.guests.len() { if a.guests[k].id == id && id != "" { who = k + 1 } }
-        if who > 0 { j.put(i, a.guests[who - 1].pic, who, a.guests[who - 1].salt) } else { j.pic.say(i, happ.mix(j.pic.nodes[i].key, 3), "“$id” is not here"); j.of.push(0) }
+        // One that nobody showed yet leaves its place empty.
+        if who > 0 { j.put(i, a.guests[who - 1].pic, who, a.guests[who - 1].salt) }
     }
     a.pic = std.mem.replace(mut j.pic, happ.Picture.new())
     a.of = std.mem.take(mut j.of)
@@ -358,10 +363,11 @@ pub fn App.renew(mut a: App) {
         a.theme = b.build()
     }
     a.rt.size(std.sync.Atomic.load(a.width, .Relaxed).to_i64(), std.sync.Atomic.load(a.height, .Relaxed).to_i64())
-    if a.rt.dirty { a.rt.expand(); a.base = a.rt.picture(); a.join() } else if a.old { a.join() }
+    if a.rt.dirty { a.rt.expand(); a.base = a.rt.picture(); a.old = true }
+    // What this person did is written on it once.
+    if a.old { a.join(); a.echo() }
     a.old = false
     a.gen += 1
-    a.echo()
     a.looks = looks(a.pic, a.theme)
     a.sync()
 }
@@ -556,10 +562,31 @@ priv fn App.field_of(a: App, i: u64, at: ui.Id) -> Option<ui.Id> {
     .None
 }
 
+/// The field that gets the keys because its page just opened: the first with `focus=true`. Ask after `tick`, and give it to the window:
+/// `ui_debug.Turn { then: a.focus() }`. Only of the happ of this window: what somebody else puts in a session takes no keys away.
+pub fn App.focus(mut a: App) -> Option<ui.Input> {
+    if a.first == 0 || a.first_done { return .None }
+    let bits = std.sync.Atomic.load(a.first_at, .Relaxed)
+    if bits == 0 { return .None }
+    a.first_done = true
+    .Some(ui.Input.Focus { id: ui.Id { bits } })
+}
+
+priv fn App.sync_first(mut a: App) {
+    let key: u64 = 0
+    if a.pic.overs.len() == 0 { for i in 1..a.pic.nodes.len() { if key == 0 && a.of[i] == 0 && a.pic.nodes[i].el == .TextInput && happ.truthy(a.pic.get(i, "focus")) { key = a.pic.nodes[i].key } } }
+    // While a dialog lies over the page it waits, and does not begin anew after it.
+    if key == a.first || key == 0 && a.pic.overs.len() > 0 { return }
+    a.first = key
+    a.first_done = false
+    std.sync.Atomic.store(a.first_at, 0u64, .Relaxed)
+}
+
 // ---- the native controls ----
 
 /// Gives each control its state, and what the happ says now.
 priv fn App.sync(mut a: App) {
+    a.sync_first()
     let g = a.gen
     for i in 1..a.pic.nodes.len() {
         match a.pic.nodes[i].el {

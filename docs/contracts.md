@@ -4,7 +4,7 @@ Three parts, each with its own folder. What stands here is the border between th
 
 | Part | Where | Does |
 |---|---|---|
-| the engine | `blood_lib/lib/happ` and `blood_lib/lib/happ_draw` | runs happs without a window, and draws them in one |
+| the engine | `lib/happ` and `lib/happ_draw` | runs happs without a window, and draws them in one |
 | the backend | `server/`, program `hfreeflow`, service `blood_freeflow` | spaces, sessions, steps; runs the components of each session |
 | the window | `ui/`, program `hfreeflow_ui` | signs in, lists Heroes and spaces, shows a session |
 
@@ -14,41 +14,79 @@ The methods are in `services/blood_freeflow/oschemas/`.
 
 `happ` (namespace `happ`) has no window in it: `Folder`, `Prog`, `Rt`, and all that runs. `happ_draw` (namespace `happ_draw`) has `App` and all that draws. The Navigator uses both in one program, Freeflow has them in two.
 
-```blood
-/// What a tree of nodes looks like now: all that `happ_draw` needs, and nothing of the program behind it.
-pub struct Picture { .. }
-pub fn Picture.encode(p: Picture) -> str          // text for an event
-pub fn Picture.decode(s: str) -> Picture fails { std.Malformed }
-/// What changed from `a` to `b`, small when little changed.
-pub fn change(a: Picture, b: Picture) -> str
-pub fn Picture.apply(mut p: Picture, change: str) fails { std.Malformed }
+Both began as a copy of the engine of the Navigator and are Freeflow's own now: they are in Git here, `lib.own` names them, and `make libs` leaves them alone. `happ_draw` also needs `lib/hero_core`, `lib/hero_theme`, `lib/hero` and `lib/hero_scene`, which `make libs` brings. As a dependency: `Dep { name: "happ", caps: [.Fs] }`, `Dep { name: "happ_draw", caps: [.Fs] }`.
 
-/// What a person did, as the engine takes it: an act with what it brings, a menu, a table, the size of a place.
+```blood
+/// What is drawn: a tree of nodes with what they say, and nothing of the program behind it.
+pub struct Picture { .. }
+pub fn Picture.new() -> Picture                                    // an empty page
+pub fn Picture.encode(p: Picture) -> str                           // text for an event
+pub fn Picture.decode(s: str) -> Picture fails { std.Malformed }
+pub fn change(a: Picture, b: Picture) -> str                       // from a to b; "" when nothing changed: send nothing
+pub fn Picture.apply(mut p: Picture, change: str) fails { std.Malformed }   // fails when it was made from another picture
+
+/// What a person did: a press with what it brings, a value, a typed text, a menu, the size of a place ..
 pub enum Deed { .. }
-pub fn Deed.encode(d: Deed) -> str
+pub fn Deed.encode(d: Deed) -> str                                 // JSON
 pub fn Deed.decode(s: str) -> Deed fails { std.Malformed }
+pub fn Deed.is_step(d: Deed) -> bool                               // typing, scrolling, sizes and open menus are no steps
+pub fn Deed.is_typing(d: Deed) -> bool
 
 /// One component that runs on a stage.
-pub struct Piece { pub id: str, pub place: str, pub form: str, pub title: str, pub rt: Rt, pub inside: Vec<str> }
+pub struct Piece { pub id: str, pub place: str, pub form: str, pub title: str, pub rt: Rt, pub inside: Vec<str>, .. }
 
 /// A tree of components that is drawn as one picture.
-pub struct Stage { .. }
-pub fn Stage.new(now: i64) -> Stage
+pub struct Stage { pub session: str, pub offset: i64, pub wide: i64, pub tall: i64, .. }
+pub fn Stage.new(now: i64) -> Stage                                // all times: milliseconds since 1970
 pub fn Stage.put(mut s: Stage, id: str, move f: Folder, service: str, state: str, place: str, form: str)   // "" as state: as it begins
-pub fn Stage.tree(mut s: Stage, top: str, inside: Map<str, Vec<str>>)                                      // who stands in whom, in order
+pub fn Stage.missing(mut s: Stage, id: str, why: str, place: str, form: str)   // one that cannot be shown: its place says why
+pub fn Stage.place(mut s: Stage, id: str, place: str, form: str)   // another place or form, it goes on running
+pub fn Stage.tree(mut s: Stage, top: str, inside: Map<str, Vec<str>>)      // who stands in whom, in order
 pub fn Stage.drop(mut s: Stage, id: str)
-pub fn Stage.deed(mut s: Stage, d: Deed) -> Option<str>      // the component it was in
-pub fn Stage.state(s: Stage, id: str) -> str                 // JSON: the page and the states, without what services answered and without secrets
-pub fn Stage.wants(mut s: Stage) -> Vec<(str, Want)>         // calls and streams, each with its component
+pub fn Stage.words(s: Stage, d: Deed) -> str                       // what this does, for the name of the step: "Save". Ask before `deed`
+pub fn Stage.deed(mut s: Stage, d: Deed) -> Option<str>            // does it; the component it was in, .None when that is gone
+pub fn Stage.state(mut s: Stage, id: str) -> str                   // JSON: the page and the states, without what services answered and without secrets
+pub fn Stage.restore(mut s: Stage, id: str, state: str)            // back to such a state, without losing what is known
+pub fn Stage.wants(mut s: Stage) -> Vec<(str, Want)>               // calls and streams, each with its component
 pub fn Stage.reply(mut s: Stage, id: u64, body: std.Result<str, str>)
-pub fn Stage.heard / stream_open / stream_end                // as those of Rt
-pub fn Stage.tick(mut s: Stage, now: i64) -> bool
+pub fn Stage.heard(mut s: Stage, id: u64, event: str, data: str)
+pub fn Stage.stream_open(mut s: Stage, id: u64)
+pub fn Stage.stream_end(mut s: Stage, id: u64, why: str)
+pub fn Stage.tick(mut s: Stage, now: i64) -> bool                  // whether there is another picture. A few times in a second
+pub fn Stage.dirty(s: Stage) -> bool                               // the same question, without time that passes: after `deed` or `reply`
 pub fn Stage.picture(mut s: Stage) -> Picture
+pub fn Stage.by_action(s: Stage, id: u64) -> bool                  // whether the call `id` came from an action, and not from a query
+pub fn Stage.notify(mut s: Stage, text: str, tone: str)            // a notice: ok, info, warning, danger
 ```
+
+And for one happ alone, without a stage: `Rt.picture`, `Rt.deed`, `Rt.state`, `Rt.restore`, `Rt.forget`.
 
 Ids of calls, acts and nodes of different components never collide: each is mixed with the id of its component.
 
-`happ_draw.App.over(picture, theme)` draws a picture that came from elsewhere. Its `on(msg)` gives deeds instead of doing them. What needs no answer it does itself: the list of a picker, a text while it is typed, a tip, the middle of a graph. An `App` with an `Rt` of its own does the deeds at once, so there is one way for both.
+```blood
+pub fn happ_draw.App.new_themed(move f: Folder, address: str, now: i64, dark: bool, theme) -> App   // a happ that runs in the window
+pub fn happ_draw.App.over(move p: Picture, now: i64, theme: hero.theme.Theme) -> App                // or a picture that came from elsewhere
+pub fn App.show(mut a: App, id: str, move p: Picture)              // what `Inside id` draws, here or in the happ of the window. "": the whole page of `over`
+pub fn App.changed(mut a: App, id: str, change: str) fails { std.Malformed }   // only what changed in it
+pub fn App.unshow(mut a: App, id: str)
+pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>)
+pub fn App.tick(mut a: App, now: i64) -> bool                      // whether to draw again. A few times in a second
+pub fn App.deeds(mut a: App) -> Vec<(str, Deed)>                   // what a person did in a picture from elsewhere, with its id. Take them after `on` and after `tick`, in order
+pub fn App.forget(mut a: App)                                      // the states, arguments and answers of views that are not shown go, also those that Back keeps
+pub fn App.focus(mut a: App) -> Option<ui.Input>                   // the field with `focus=true` of a page that just opened. Ask after `tick`: `ui_debug.Turn { changed, then: a.focus() }`
+App.inset: ui.Insets                                               // the room that `draw` leaves around the page: 28 at the top on macOS
+pub fn happ_draw.draw(a: App, mut v: ui.View<Msg>)
+```
+
+What is done in a picture from elsewhere comes out of `deeds`. What needs no answer the App does itself: the list of a picker, a text while it is typed, a tip, the middle of a graph, where a log stands, a drag until it is dropped. A press that is not answered soon is marked as busy until the next change. What is done in the happ of the window itself, it does at once.
+
+A menu that is open in a session shows only in the window where it was opened. Drawers, dialogs and notices show in all. Light and dark are of the window: what a component says about them on a stage is left aside.
+
+The size that `Inside id` gets is a deed for that picture too, `Deed.Size` with key 0: the engine that made it hears how large it is. After `App.show` all sizes are told again, as who sent the picture may be new.
+
+A typed text shows at once, and is not written over by an older picture: each text has a number, and the picture says which one it has.
+
+What a happ asks of the computer of the person (`Want.Copy`, `Paste`, `Save`, `Open`, `Launch`, `Read`) comes out of `Stage.wants` too. On a Hero it has to go on to the window in which it was asked: see `window.do` below. `App.rt.want` has those that come from the window itself, such as copying the lines of a log. The answer to `Read` and `Paste` is a deed: `Deed.File`, and `App.pasted(key, bytes)`, which makes a `Deed.Keys`.
 
 ## Components in each other
 
@@ -61,10 +99,14 @@ for c in ui.inside key c.id
         on closed: ..
 ```
 
-- `ui.inside` is a list of `{id, place, form, title, forms}`: what stands in this component, in order.
-- `Inside` draws the component with that id. The window tells the engine how large it became, and that component sees it as `ui.width` and `ui.height`; its form is `ui.form`.
+- `ui.inside` is a list of `{id, place, form, title, forms}`: what stands in this component, in order. `forms` are the names of the forms that it has.
+- `Inside` draws the component with that id. The window tells the engine how large it became, and that component sees it as `ui.width` and `ui.height`; its form is `ui.form`. Without `height` it is as high as what is in it, and sees the height of the place around.
 - An `Inside` with an id that is not there, or whose component cannot run, shows one line that says why.
-- What moves and closes it shows only while the pointer is on it.
+- What moves and closes it shows only while the pointer is on it: a rim, and a small bar on its upper edge. They stand 8 to 16 points outside it when `x` and `y` are 16 or more, so leave 16 points around a component in a free layout.
+- `movable` and `resizable` are for an `Inside` in a `Stack` with `x=` and `y=`. While it is carried, nothing is said; `moved` comes when it is dropped. It stays there until the layout gives it another place, at most three seconds.
+- `x`, `y`, `width`, `height` of `moved` are parts of the whole component that has the layout in it: times `ui.width` and `ui.height` they are points.
+- An `Inside` of the window itself, for which `App.show` was not called yet, draws nothing.
+- In a `Stack`, `x=` and `y=` put an element at that point, as `width=` in points: a layout where things stand freely.
 
 A component knows its session as `ui.session` and its own id as `ui.component`. It changes the view with `blood_freeflow.session.view_*`, as every action calls a service.
 
@@ -78,6 +120,20 @@ width  = [240, 420]
 height = [140, 260]
 ```
 
+`About.layout: bool` and `About.forms: Vec<Form>` have them, with `Form { name: str, width: (u64, u64), height: (u64, u64) }`.
+
+## The state of a component
+
+`Stage.state` gives, and `Stage.put` and `Stage.restore` take:
+
+```json
+{"page": "jobs", "states": {"phase": "failed"}, "parts": {}, "tables": {}}
+```
+
+`page` and `states` are those of the view, by their names; that is all that needs to be written by hand. `parts` and `tables` are of the components and tables in it, by numbers that only the engine reads. States that a password is typed in are left out, and so is what a service answered and what is larger than 32 KB.
+
+In what the engine writes, `"-"` in a record names the states that are nothing, and `"+"` those that were left out. A state that was left out keeps its value when one goes back in the same component, and begins as usual in a new one.
+
 ## The stream of a session
 
 | Event | Data |
@@ -86,6 +142,57 @@ height = [140, 260]
 | `view.change` | `{"nr": n, "change": change}`. A window that misses a number opens the stream again |
 | `session.moved` | `{"now": step, "back": bool, "forward": bool, "differs": bool}`: what Back, Forward and Keep as start show |
 | `session.over` | `{"why": ".."}` |
+| `window.do` | `{"do": "copy", "text": ".."}`, `{"do": "save", "name": "..", "text": "..", "base64": bool}`, `{"do": "open", "address": "https://.."}`: what only the computer of the person can do. It goes to the windows of who did it |
+
+`picture` and `change` are texts, not JSON objects: give them to `Picture.decode` and `Picture.apply` as they are.
+
+Each window has a stream of its own, and its numbers begin at 1. To open it again: a new `session_watch`, without the id of a last event. `lagged` means the same as a missed number.
+
+## What the schemas say, and why
+
+- `Space` and `Session` are not `[rootobject]`: their generated methods (`space_set`, `session_list_full`, ..) would go around the access. So the types have `sid`, and there is only what stands in `90_rpc.oschema`.
+- A person is named by their user_key, this Hero itself by `box`, and an admin without a user_key by the key of their router.
+- Another layout is `view_set` with `is` on the top component: its id, and what stands in it, stay. `view_add` with `into: ""` on a view whose top is no layout puts both in a new *free* one.
+- A new space begins with one empty layout: `{id: "top", is: "blood_freeflow/free"}`. An empty layout says "Nothing here yet".
+- `place` is in the words of the layout: *free* has `x y width height`, parts of the layout from 0 to 1, with spaces between. *rows* has a number: the lowest stands at the top. *sidebar* has `side` or `main`. A place in the words of another layout counts as none, so nothing is lost when the layout changes and changes back.
+
+## What a component may do
+
+- It calls the services of its space, and nothing else. Two are always there: `blood_freeflow`, and of hero_router the questions about which services there are (`services.service_list`, `happ_list` and others like it, never keys, secrets or users). Anything else is answered with a line that says why.
+- Of Freeflow it may read the spaces and its own session, and change only the view it stands in: `view_set`, `view_add`, `view_replace`, `view_remove`, `session_go`, `session_keep`. Not which services a space has: that decides what components may call, so it is for the window and for who calls the service.
+- Only an action can change the view, not a query.
+- It cannot follow the stream of Freeflow itself.
+- `launch` puts the other happ in the view, at that page, when the space has its service. Else a notice says why.
+
+## When a deed is a step
+
+- When the kept view, so the tree and the states, is another one after it, or when a call that its action made was answered well. What still changes until two seconds after its last call belongs to the same step.
+- Typing, scrolling, sizes and menus alone are none. What was typed goes with the next step.
+- A state that is as the component begins is kept as `""`.
+- A session that no window follows is put down after a minute. It comes back from the step that is shown.
+
+## Asked of the engine
+
+All of it is there, under these names:
+
+| Asked | Is |
+|---|---|
+| `Stage.session` | that |
+| `Stage.move(id, place, form)` | `Stage.place(id, place, form)`: `move` is a word of the language |
+| `Deed.is_typing`, `Stage.words`, `Stage.by_action`, `About.layout`, `About.forms` | those |
+| a page in the state that `put` takes | a state that does not begin with `{` is an address: `jobs?phase=failed` |
+| `App.show`, `App.unshow`, `App.changed`, `App.deeds`, `App.inset`, `App.forget` | those |
+| what was pressed is marked as busy until the next change | by itself, after 0.2 s without one |
+| `router_client.call` and `follow` with the name of another Hero | not of the engine |
+
+By the window, later. These are there too:
+
+| Asked | Is |
+|---|---|
+| `bg`, `color` and `border` take a color of one's own | `#rgb`, `#rrggbb` and `#rrggbbaa`, the same by day and by night |
+| `focus=true` on a field of a page | `App.focus`, see above. Only of the happ of the window: a component in a session takes no keys away |
+| `Inside` with an id that is only shown later | draws nothing until `App.show` |
+| a `Button` with `full=true` | as wide as the column by itself |
 
 ## The window is a happ too
 

@@ -7,6 +7,8 @@ Runs a happ: a folder with `happ.otoml`, `views/*.hview` and `widgets/*.hview`. 
 | `happ` | reads the files, holds the states, asks services, and makes the tree that is drawn | no |
 | `happ_draw` | draws that tree with the native controls, and takes what a person does | yes |
 
+`happ_scenes` is a program that draws components in a layout as PNG files, to look at.
+
 A server that runs happs takes `happ` alone. `happ_draw` needs the packages of poraui: `hero`, `hero.core`, `hero.theme`, `hero.scene`.
 
 A happ in the window itself:

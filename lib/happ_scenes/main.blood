@@ -1,0 +1,152 @@
+/// Components in a layout, as a window shows them that is somewhere else: the picture goes there as text and what is done comes back as text.
+namespace happ_scenes
+
+pub struct Shown { pub app: happ_draw.App }
+
+impl ui.App<happ_draw.Msg> for Shown {
+    fn draw(s: Shown, mut v: ui.View<happ_draw.Msg>) { happ_draw.draw(s.app, mut v) }
+    fn on(mut s: Shown, msg: happ_draw.Msg, mut cmds: ui.Cmds<happ_draw.Msg>) { s.app.on(msg.clone(), mut cmds) }
+}
+
+/// `three`: at rest. `near`: the pointer on one. `drag`: one is carried. `menu`, `dialog`: what lies over the page. `missing`: one is not there.
+priv const SCENES: [str; 6] = ["three", "near", "drag", "menu", "dialog", "missing"]
+
+/// Thursday, half past two.
+priv const NOW: i64 = 1798727400000
+
+priv const JOBS: str = """
+view main "Jobs"
+state find: string = ""
+state open: bool = false
+let all = [
+    {id="1", name="Nightly backup", state="running", at="14:02"}, {id="2", name="Index the library", state="done", at="13:40"},
+    {id="3", name="Send the invoices", state="failed", at="12:15"}, {id="4", name="Clean old logs", state="done", at="09:00"},
+    {id="5", name="Fetch exchange rates", state="done", at="08:30"}
+]
+Column gap=3 width="fill"
+    Row gap=2 align=center
+        Text "Jobs" size=17 weight=medium
+        Spacer
+        TextInput value<=>find placeholder="Find a job" search=true width=200
+        MenuButton "Sort"
+            menu
+                MenuItem "By name"
+                    on click: set find = ""
+                MenuItem "By time"
+                    on click: set find = ""
+        Button "New" tone=primary icon="plus"
+            on click: set open = true
+    Table all.filter(j, find == "" || j.name.contains(find)) as j key=j.id
+        Col "Name"
+            Text j.name
+        Col "State"
+            Pill j.state tone=(j.state == "failed" ? "danger" : j.state == "running" ? "accent" : "ok")
+        Col "Since"
+            Text j.at tone=mut
+    Modal "A new job" open=open
+        on close: set open = false
+        Column gap=2
+            TextInput value<=>find placeholder="Its name" focus=true
+            Text "It begins at once." tone=mut
+        actions
+            Button "Start" tone=primary
+                on click: set open = false
+"""
+
+priv const LOAD: str = """
+view main "Load"
+let points = [12, 18, 25, 22, 31, 45, 38, 41, 52, 47, 39, 44].map(n, {cpu=n})
+Column gap=2 width="fill"
+    Row align=center
+        Text "Load" size=17 weight=medium
+        Spacer
+        Text (ui.form + " · " + string(ui.width) + " × " + string(ui.height)) tone=mut size=12.5
+    Text "44 %" size=26 weight=bold
+    Chart points y="cpu" unit="%" height=(ui.height > 300 ? 180 : 110)
+"""
+
+priv const NOTE: str = """
+view main "Note"
+state text: string = "Ask Ann about the roof.\\nThe lake house needs a new boiler before winter."
+state loud: bool = true
+Column gap=2 width="fill"
+    Text "Note" size=17 weight=medium
+    TextArea value<=>text rows=4 width="fill"
+    Row gap=2 align=center
+        Switch value<=>loud label="Tell everybody"
+        Spacer
+        Button "Save"
+            on click: set text = text
+"""
+
+priv fn part(view: str, more: str) -> happ.Folder needs { std.sys.Stdio } {
+    let f = happ.open_texts([happ.Text { path: "happ.otoml", text: "title = \"Part\"\n$more" }, happ.Text { path: "views/main.hview", text: view.clone() }])
+    for x in f.prog.problems { std.sys.Stdio.eprintln("${x.file}:${x.line}: ${x.text}") }
+    move f
+}
+
+/// Where the thing with this name stands.
+priv fn at(h: hero.scene.Harness<Shown, happ_draw.Msg>, name: str) -> Option<ui.Rect> {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = h.scene.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let places: Map<u64, (f32, f32)> = Map.new()
+    for n in nodes {
+        let (x, y) = places.lookup(n.parent) ?? (0.0f32, 0.0f32)
+        places.insert(n.id, (x + n.x, y + n.y))
+        if (std.text.from_utf8(bytes.slice(n.label_at.to_u64(), n.label_at.to_u64() + n.label_len.to_u64())) ?? "") == name { return .Some(ui.Rect.new(x + n.x, y + n.y, n.w, n.h)) }
+    }
+    .None
+}
+
+priv fn settle(mut h: hero.scene.Harness<Shown, happ_draw.Msg>, mut s: happ.Stage, mut seen: happ.Picture) {
+    for _ in 0..4 {
+        h.redraw()
+        let now = h.model.app.rt.now + 50
+        let _ = h.model.app.tick(now)
+        for (_, d) in h.model.app.deeds() { let _ = s.deed(happ.Deed.decode(d.encode()) ?? happ.Deed.Shut) }
+        let p = s.picture()
+        h.model.app.changed("", happ.change(seen, p)) catch { std.Malformed { .. } => {} }
+        seen = p
+    }
+}
+
+priv fn scene(o: hero.capture.Options) -> Shown needs { std.sys.Fs, std.sys.Stdio } {
+    let size = o.size ?? hero.capture.Size { width: 1240, height: 820 }
+    let s = happ.Stage.new(NOW)
+    s.session = "test"
+    s.put("top", happ.open_folder("services/blood_freeflow/happs2/free") catch { e => { std.sys.Stdio.eprintln("start it in the folder of the repo"); part("view main \"T\"\nText \"No layout\"", "") } }, "blood_freeflow", "", "", "")
+    s.put("jobs", part(JOBS, ""), "test", "", "", "")
+    if o.scene != "missing" { s.put("load", part(LOAD, "[forms.card]\nwidth = [0, 700]\nheight = [0, 500]\n"), "test", "", "", "") } else { s.missing("load", "The service hero_load is not in this space", "", "") }
+    s.put("note", part(NOTE, ""), "test", "", "", "")
+    let inside: Map<str, Vec<str>> = Map.new()
+    inside.insert("top", ["jobs", "load", "note"])
+    s.tree("top", inside)
+    let seen = happ.Picture.decode(s.picture().encode()) ?? happ.Picture.new()
+    let a = happ_draw.App.over(seen.clone(), NOW, hero.theme.Theme.skin(if o.dark { .Dark } else { .Light }, .Violet))
+    a.inset = ui.Insets {}
+    let h = hero.scene.Harness.open<Shown, happ_draw.Msg>(Shown { app: move a }, size.width.to_f32(), size.height.to_f32(), o.dark)
+    settle(mut h, mut s, mut seen)
+    let on = match o.scene { "near" | "drag" => "Load", "menu" => "Sort", "dialog" => "New", _ => "" }
+    if at(h, on) is .Some(r) {
+        let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+        h.input(.Move { x, y })
+        if on == "Sort" || on == "New" { h.input(.Down { x, y }); h.input(.Up { x, y }) }
+        settle(mut h, mut s, mut seen)
+        if o.scene == "drag" { if at(h, "Move") is .Some(m) {
+            h.input(.Move { x: m.x + 8.0, y: m.y + 8.0 })
+            h.input(.Down { x: m.x + 8.0, y: m.y + 8.0 })
+            h.input(.Move { x: m.x - 60.0, y: m.y + 40.0 })
+            h.input(.Move { x: m.x - 140.0, y: m.y + 90.0 })
+            h.redraw()
+        } }
+    }
+    std.mem.replace(mut h.model, Shown { app: happ_draw.App.over(happ.Picture.new(), NOW, hero.theme.Theme.dark()) })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        hero.capture.command_themed<Shown, happ_draw.Msg>("Freeflow", SCENES, { _ => hero.capture.Size { width: 1240, height: 820 } }, { s => .Some(s.app.rt.dark) }) { o => scene(o) }
+    }
+}

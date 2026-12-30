@@ -20,21 +20,32 @@ priv fn size_of_spot(a: App, key: u64) -> ui.Size {
 /// Where the component is carried now, when it is this one.
 fn carried_to(a: App, i: u64) -> Option<ui.Rect> { if a.carry is .Some(c) { if c.key == a.pic.nodes[i].key { return .Some(c.at) } }; .None }
 
-/// The children of a `Stack`: over each other, or each at its point.
+/// The room around a component that is its own, where there is some: its rim and what moves it stand there. And how far the rim is from it.
+priv const OUT: f32 = 16.0
+priv const RIM: f32 = 8.0
+
+/// The children of a `Stack`: over each other, or each at its point. The one that is carried lies over the others.
 fn heap(a: App, n: Vec<f32>, i: u64, w: f32, tall: bool, mut v: ui.View<Msg>) {
     let c = a.pic.nodes[i].first
+    let last: u64 = 0
     while c > 0 {
         let k = a.looks[c]
-        if k.put && !k.hidden {
-            let r = carried_to(a, c) ?? ui.Rect.new(k.x, k.y, if k.w > 0.0 { k.w } else if k.share > 0.0 { w * k.share } else { std.f32.max(1.0, w - k.x) }, 0.0)
-            let (x, y) = (std.f32.max(0.0, r.x), std.f32.max(0.0, r.y))
-            // The room before it is not of it: what lies under that can be pressed.
-            let g = v.open_col_ix(a.pic.nodes[c].key, ui.Box { w: .Fixed(x + r.w), pad: ui.Insets { left: x, top: y }, style: v.style(ui.Style { blocks_input: false }) })
-            one(a, n, c, r.w, false, mut v)
-            v.end(move g)
-        } else if !k.hidden { one(a, n, c, set_width(k, w), tall && (k.grow || k.h < 0.0 || k.scroll && k.max_h == 0.0), mut v) }
+        if k.put && !k.hidden { if carried_to(a, c) is .Some(_) { last = c } else { stands(a, n, c, w, mut v) } }
+        else if !k.hidden { one(a, n, c, set_width(k, w), tall && (k.grow || k.h < 0.0 || k.scroll && k.max_h == 0.0), mut v) }
         c = a.pic.nodes[c].next
     }
+    if last > 0 { stands(a, n, last, w, mut v) }
+}
+
+priv fn stands(a: App, n: Vec<f32>, c: u64, w: f32, mut v: ui.View<Msg>) {
+    let k = a.looks[c]
+    let r = carried_to(a, c) ?? ui.Rect.new(k.x, k.y, if k.w > 0.0 { k.w } else if k.share > 0.0 { w * k.share } else { std.f32.max(1.0, w - k.x) }, 0.0)
+    let (x, y) = (std.f32.max(0.0, r.x), std.f32.max(0.0, r.y))
+    let out = if a.pic.nodes[c].el == .Inside && x >= OUT && y >= OUT { OUT } else { 0.0 }
+    // The room before it is not of it: what lies under that can be pressed.
+    let g = v.open_col_ix(a.pic.nodes[c].key, ui.Box { w: .Fixed(x + r.w + out), pad: ui.Insets { left: x - out, top: y - out }, style: v.style(ui.Style { blocks_input: false }) })
+    if a.pic.nodes[c].el == .Inside { inside(a, n, c, r.w, false, out, mut v) } else { one(a, n, c, r.w, false, mut v) }
+    v.end(move g)
 }
 
 /// Whether a component takes the height it gets, as a page does, and scrolls by itself.
@@ -48,7 +59,8 @@ priv fn fills(a: App, i: u64, deep: u64) -> bool {
     false
 }
 
-fn inside(a: App, n: Vec<f32>, i: u64, wide: f32, tall: bool, mut v: ui.View<Msg>) {
+/// `out`: the room around it that comes with it.
+fn inside(a: App, n: Vec<f32>, i: u64, wide: f32, tall: bool, out: f32, mut v: ui.View<Msg>) {
     let t = a.theme
     let k = a.looks[i]
     let key = a.pic.nodes[i].key
@@ -58,37 +70,48 @@ fn inside(a: App, n: Vec<f32>, i: u64, wide: f32, tall: bool, mut v: ui.View<Msg
     let high = if to is .Some(r) { if k.h > 0.0 || r.h != place_of(a, i, r).h { r.h } else { k.h } } else { k.h }
     a.spot(key, w, if high > 0.0 { high } else { around.h })
     let (moves, grows, shuts) = (happ.truthy(a.pic.get(i, "movable")), happ.truthy(a.pic.get(i, "resizable")), happ.truthy(a.pic.get(i, "closable")))
-    let near = a.near == key || to is .Some(_)
-    let edge: Option<ui.Color> = if near && (moves || grows || shuts) { .Some(hero.ink(if to is .Some(_) { t.accent } else { t.border })) } else { .None }
+    let near = (a.near == key || to is .Some(_)) && (moves || grows || shuts)
     let size: ui.Sizing = if high > 0.0 { .Fixed(high) } else if tall { .Fill } else { .Hug }
-    let g = v.open_stack("i$key", ui.Box { w: .Fixed(w), h: size, style: v.style(ui.Style { clip_children: high > 0.0, radius: if high > 0.0 { t.capped(t.radius * 3.0) } else { 0.0 } }) })
-    if (high > 0.0 || tall) && !fills(a, i, 3) { let q = v.open_scroll("s$key", ui.Box { w: .Fixed(w), h: if high > 0.0 { .Fixed(high) } else { .Fill } }); stacked(a, n, i, w, false, mut v); v.end(move q) }
-    else { let q = v.open_col("c$key", ui.Box { w: .Fixed(w), h: size }); stacked(a, n, i, w, high > 0.0 || tall, mut v); v.end(move q) }
-    if edge is .Some(c) {
+    let whole: ui.Sizing = if high > 0.0 { .Fixed(high + out * 2.0) } else { size }
+    let round = t.capped(t.radius * 2.0)
+    let free = v.style(ui.Style { blocks_input: false })
+    let g = v.open_stack("i$key", ui.Box { w: .Fixed(w + out * 2.0), h: whole })
+    let look = v.style(ui.Style { clip_children: high > 0.0 })
+    // One that is carried lies on the others, so it has a ground.
+    if to is .Some(_) { let far = std.f32.max(0.0, out - RIM); v.col("ground", ui.Box { w: .Fixed(w + out * 2.0), h: if high > 0.0 { whole } else { .Fill }, pad: ui.Insets.all(far), style: free }) { mut v => v.rect("g", ui.Box { w: .Fixed(w + (out - far) * 2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(hero.ink(t.background)), radius: round, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25 }) }) } }
+    let q = v.open_col("in", ui.Box { w: .Fixed(w + out * 2.0), h: whole, pad: ui.Insets.all(out), style: free })
+    if (high > 0.0 || tall) && !fills(a, i, 3) { let q = v.open_scroll("s", ui.Box { w: .Fixed(w), h: if high > 0.0 { .Fixed(high) } else { .Fill }, style: look }); stacked(a, n, i, w, false, mut v); v.end(move q) }
+    else { let q = v.open_col("c", ui.Box { w: .Fixed(w), h: size, style: look }); stacked(a, n, i, w, high > 0.0 || tall, mut v); v.end(move q) }
+    v.end(move q)
+    if near {
         // What stands around it now, for who drags: `x` and `y` of the layout, or where nothing says so, the corner.
         let place = place_of(a, i, ui.Rect.new(0.0, 0.0, wide, if k.h > 0.0 { k.h } else { 200.0 }))
-        let free = v.style(ui.Style { blocks_input: false })
-        v.row("edge", ui.Box { w: .Fixed(w), h: if high > 0.0 { .Fixed(high) } else { .Fill }, style: v.style(ui.Style { border: .Some(c), border_w: 1.0, radius: t.capped(t.radius * 3.0), blocks_input: false }) }) { mut _v => () }
+        let rim = if to is .Some(_) { t.accent } else { t.border }
+        let (wider, far) = (w + out * 2.0, std.f32.max(0.0, out - RIM))
+        let whole: ui.Sizing = if high > 0.0 { whole } else { .Fill }
+        v.col("rim", ui.Box { w: .Fixed(wider), h: whole, pad: ui.Insets.all(far), style: free }) { mut v => v.row("line", ui.Box { w: .Fixed(wider - far * 2.0), h: .Fill, style: v.style(ui.Style { border: .Some(hero.ink(rim)), border_w: 1.0, radius: round, blocks_input: false }) }) { mut _v => () } }
+        let hand = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.surface_hover())), radius: 9.0 })
+        // In the middle of the upper edge, where a component has the least to press.
         if moves || shuts {
-            v.row("top", ui.Box { w: .Fixed(w), pad: ui.Insets.all(6.0), justify: .End, style: free }) { mut v =>
-                v.row("bar", ui.Box { h: .Fixed(26.0), gap: 2.0, pad: sides(4.0, 0.0), align: .Center, style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), border: .Some(hero.ink(t.border)), border_w: 1.0, radius: 13.0 }) }) { mut v =>
+            v.row("top", ui.Box { w: .Fixed(wider), justify: .Center, style: free }) { mut v =>
+                v.row("bar", ui.Box { w: .Hug, h: .Fixed(20.0), gap: 2.0, pad: sides(3.0, 0.0), align: .Center, style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), border: .Some(hero.ink(rim)), border_w: 1.0, radius: 10.0 }) }) { mut v =>
                     if moves {
-                        v.row("move", ui.Box { w: .Fixed(24.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.surface_hover())), radius: 11.0 }) }) { mut v => hero.hero_icon(mut v, "i", .GripVertical, 14.0, t.muted, "") }
+                        v.row("move", ui.Box { w: .Fixed(if shuts { 34.0 } else { 44.0 }), h: .Fixed(18.0), align: .Center, justify: .Center, style: hand }) { mut v => hero.hero_icon(mut v, "i", .GripHorizontal, 14.0, t.muted, "") }
                         let act = a.pic.does(i, "@moved")
                         v.on_drag { event => .Some(.Carry { key, grows: false, act, at: place, around, event }) }
                         v.describe_label("Move")
                     }
                     if shuts {
-                        v.row("shut", ui.Box { w: .Fixed(24.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.surface_hover())), radius: 11.0 }) }) { mut v => hero.hero_icon(mut v, "i", .X, 14.0, t.muted, "") }
+                        v.row("shut", ui.Box { w: .Fixed(22.0), h: .Fixed(18.0), align: .Center, justify: .Center, style: hand }) { mut v => hero.hero_icon(mut v, "i", .X, 13.0, t.muted, "") }
                         v.on_click(.Do { act: a.pic.does(i, "@closed") })
-                        v.describe_click_label("Close")
+                        v.describe_label("Close")
                     }
                 }
             }
         }
         if grows {
-            v.col("low", ui.Box { w: .Fixed(w), h: if high > 0.0 { .Fixed(high) } else { .Fill }, justify: .End, align: .End, style: free }) { mut v =>
-                v.row("size", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), hover_bg: .Some(hero.ink(t.surface_hover())), radius: 11.0 }) }) { mut v => hero.hero_icon(mut v, "i", .Maximize2, 13.0, t.muted, "") }
+            v.col("low", ui.Box { w: .Fixed(wider), h: whole, pad: ui.Insets { right: std.f32.max(0.0, far - 4.0), bottom: std.f32.max(0.0, far - 4.0) }, justify: .End, align: .End, style: free }) { mut v =>
+                v.row("size", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), border: .Some(hero.ink(rim)), border_w: 1.0, hover_bg: .Some(hero.ink(t.surface_hover())), radius: 10.0 }) }) { mut v => hero.hero_icon(mut v, "i", .ArrowDownRight, 12.0, t.muted, "") }
                 let act = a.pic.does(i, "@moved")
                 v.on_drag { event => .Some(.Carry { key, grows: true, act, at: place, around, event }) }
                 v.describe_label("Resize")

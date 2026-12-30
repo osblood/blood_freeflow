@@ -1,0 +1,500 @@
+/// A window over pictures that come from elsewhere, with clicks and keys and without a screen.
+namespace happ_draw
+
+priv const NOW: i64 = 1798761600000
+
+/// What `ui` wants of a window.
+struct Win { a: App }
+
+impl ui.App<Msg> for Win {
+    fn draw(s: Win, mut v: ui.View<Msg>) { draw(s.a, mut v) }
+    fn on(mut s: Win, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.a.on(msg.clone(), mut cmds) }
+}
+
+priv fn folder_of(view: str) -> happ.Folder {
+    let f = happ.open_texts([happ.Text { path: "happ.otoml", text: "title = \"T\"" }, happ.Text { path: "views/main.hview", text: view.clone() }])
+    let wrong = ""
+    for x in f.prog.problems { wrong.push("${x.line} ${x.text}; ") }
+    assert wrong == ""
+    move f
+}
+
+priv fn window(move a: App) -> hero.scene.Harness<Win, Msg> {
+    a.inset = ui.Insets {}
+    let h = hero.scene.Harness.open<Win, Msg>(Win { a: move a }, 1000.0, 700.0, true)
+    h.redraw()
+    h.redraw()
+    move h
+}
+
+priv fn seen_of(mut s: happ.Stage) -> hero.scene.Harness<Win, Msg> { window(App.over(s.picture(), NOW, hero.theme.Theme.skin(.Dark, .Violet))) }
+
+/// Where the thing with this name stands.
+priv fn at(h: hero.scene.Harness<Win, Msg>, name: str) -> Option<ui.Rect> {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = h.scene.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let places: Map<u64, (f32, f32)> = Map.new()
+    for n in nodes {
+        let (x, y) = places.lookup(n.parent) ?? (0.0f32, 0.0f32)
+        places.insert(n.id, (x + n.x, y + n.y))
+        let label = std.text.from_utf8(bytes.slice(n.label_at.to_u64(), n.label_at.to_u64() + n.label_len.to_u64())) ?? ""
+        if label == name { return .Some(ui.Rect.new(x + n.x, y + n.y, n.w, n.h)) }
+    }
+    .None
+}
+
+/// All names on the page, for a test that fails.
+priv fn names_in(h: hero.scene.Harness<Win, Msg>) -> str {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = h.scene.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let out = ""
+    for n in nodes { out.push(std.text.from_utf8(bytes.slice(n.label_at.to_u64(), n.label_at.to_u64() + n.label_len.to_u64())) ?? ""); out.push("|") }
+    out
+}
+
+/// The middle of it. What is not there fails with its name.
+priv fn middle(h: hero.scene.Harness<Win, Msg>, name: str) -> (f32, f32) {
+    let .Some(r) = at(h, name) else { assert name == names_in(h); return (0.0, 0.0) }
+    (r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+/// Draws until what comes and goes is where it stays.
+priv fn rest(mut h: hero.scene.Harness<Win, Msg>) { h.redraw(); let _ = h.settle(100) }
+
+priv fn press(mut h: hero.scene.Harness<Win, Msg>, name: str) {
+    let (x, y) = middle(h, name)
+    h.input(.Move { x, y })
+    h.input(.Down { x, y })
+    h.input(.Up { x, y })
+    rest(mut h)
+}
+
+/// Takes it by its middle, and goes somewhere else with it. Gives what lets it go there.
+priv fn pull(mut h: hero.scene.Harness<Win, Msg>, name: str, dx: f32, dy: f32) -> ui.Input {
+    let (x, y) = middle(h, name)
+    h.input(.Move { x, y })
+    h.input(.Down { x, y })
+    h.input(.Move { x: x + dx * 0.5, y: y + dy * 0.5 })
+    h.redraw()
+    h.input(.Move { x: x + dx, y: y + dy })
+    h.redraw()
+    .Up { x: x + dx, y: y + dy }
+}
+
+priv fn types(mut h: hero.scene.Harness<Win, Msg>, text: str) { for c in text.chars() { h.input(.Key { key: .Char { ch: c } }); h.redraw() } }
+
+/// Time passes in the window.
+priv fn wait(mut h: hero.scene.Harness<Win, Msg>, ms: i64) { let now = h.model.a.rt.now + ms; let _ = h.model.a.tick(now); h.redraw() }
+
+/// What the window hands out is done on the stage, after a trip as text. Gives what it was.
+priv fn there(mut h: hero.scene.Harness<Win, Msg>, mut s: happ.Stage) -> Vec<happ.Deed> {
+    let all: Vec<happ.Deed> = []
+    for (_, d) in h.model.a.deeds() {
+        assert (happ.Deed.decode(d.encode()) ?? happ.Deed.Shut) == d
+        let _ = s.deed(d)
+        all.push(d.clone())
+    }
+    move all
+}
+
+/// The change of the stage comes back.
+priv fn back(mut h: hero.scene.Harness<Win, Msg>, mut seen: happ.Picture, mut s: happ.Stage) {
+    let now = s.picture()
+    h.model.a.changed("", happ.change(seen, now)) catch { std.Malformed { .. } => assert false }
+    seen = now
+    rest(mut h)
+}
+
+priv fn shown(h: hero.scene.Harness<Win, Msg>) -> str {
+    let out = ""
+    for i in 1..h.model.a.pic.nodes.len() { for w in ["pos", "value"] { let s = h.model.a.pic.text(i, w); if s != "" { out.push("$s|") } } }
+    out
+}
+
+priv fn node(h: hero.scene.Harness<Win, Msg>, el: happ.E) -> u64 { for i in 1..h.model.a.pic.nodes.len() { if h.model.a.pic.nodes[i].el == el { return i } }; 0 }
+
+priv fn is_busy(h: hero.scene.Harness<Win, Msg>) -> bool { for i in 1..h.model.a.pic.nodes.len() { if happ.truthy(h.model.a.pic.get(i, "busy")) { return true } }; false }
+
+priv fn one_part(view: str) -> happ.Stage {
+    let s = happ.Stage.new(NOW)
+    s.put("part", folder_of(view), "test", "", "", "")
+    s.tree("part", Map.new())
+    move s
+}
+
+test "a happ in its own window does everything at once" {
+    let h = window(App.new(folder_of("""
+    view main "T"
+    state n: int = 0
+    state name: string = ""
+    state key: string = ""
+    state got: string = "none"
+    Column gap=2
+        Text ("n is " + string(n))
+        Button "More"
+            on click: set n = n + 1
+        TextInput value<=>name placeholder="Name"
+        TextInput value<=>key type="password" placeholder="Key"
+            on enter: set got = key
+        Text ("got " + got)
+        MenuButton "Choose"
+            menu
+                MenuItem "Ten"
+                    on click: set n = 10
+    """), "", NOW, true))
+    press(mut h, "More")
+    press(mut h, "More")
+    assert shown(h).contains("n is 2")
+    press(mut h, "Name")
+    types(mut h, "Zoë")
+    assert shown(h).contains("|Zoë|")
+    press(mut h, "Key")
+    types(mut h, "a1b")
+    // The page has only dots; the happ has the word.
+    assert shown(h).contains("•••") && !shown(h).contains("a1b")
+    h.key(.Enter)
+    h.redraw()
+    assert shown(h).contains("got a1b")
+    press(mut h, "Choose")
+    press(mut h, "Ten")
+    assert shown(h).contains("n is 10") && at(h, "Ten") is .None
+    assert h.model.a.deeds().len() == 0
+}
+
+test "what is done over a picture is handed out, and comes back as a change" {
+    let s = one_part("""
+    view main "T"
+    state n: int = 0
+    state loud: bool = false
+    Column gap=2
+        Text ("n is " + string(n))
+        Button "More"
+            on click: set n = n + 1
+        Switch value<=>loud label="Loud"
+        MenuButton "Choose"
+            menu
+                MenuItem "Ten"
+                    on click: set n = 10
+    """)
+    let h = seen_of(mut s)
+    let seen = s.picture()
+    press(mut h, "More")
+    // Nothing changes by itself: the happ runs elsewhere. That something is under way shows after a moment.
+    assert shown(h).contains("n is 0") && !is_busy(h)
+    wait(mut h, 250)
+    assert is_busy(h)
+    let did = there(mut h, mut s)
+    // Also how large the window is.
+    assert did.len() == 2 && did.contains(happ.Deed.Size { key: 0, w: 1000, h: 700 })
+    back(mut h, mut seen, mut s)
+    assert shown(h).contains("n is 1") && !is_busy(h)
+    // A switch turns at once, and stays when an older picture comes.
+    press(mut h, "Loud")
+    assert h.model.a.pic.text(node(h, .Switch), "value") == "true"
+    s.notify("Something else", "ok")
+    back(mut h, mut seen, mut s)
+    assert h.model.a.pic.text(node(h, .Switch), "value") == "true" && h.model.a.pic.notices.len() == 1
+    let one = there(mut h, mut s)
+    assert one.len() == 1 && (one[0] is .Value { v, .. }) && v == "true"
+    back(mut h, mut seen, mut s)
+    assert h.model.a.pic.text(node(h, .Switch), "value") == "true"
+    // A menu.
+    press(mut h, "Choose")
+    let _ = there(mut h, mut s)
+    back(mut h, mut seen, mut s)
+    assert at(h, "Ten") is .Some(_)
+    press(mut h, "Ten")
+    let _ = there(mut h, mut s)
+    back(mut h, mut seen, mut s)
+    assert shown(h).contains("n is 10") && at(h, "Ten") is .None
+}
+
+test "a menu that somebody opened in another window does not show here" {
+    let s = one_part("""
+    view main "T"
+    state n: int = 0
+    MenuButton "Choose"
+        menu
+            MenuItem "Ten"
+                on click: set n = 10
+    """)
+    let one = seen_of(mut s)
+    let two = seen_of(mut s)
+    let seen = s.picture()
+    let also = s.picture()
+    press(mut one, "Choose")
+    let _ = there(mut one, mut s)
+    back(mut one, mut seen, mut s)
+    back(mut two, mut also, mut s)
+    assert at(one, "Ten") is .Some(_) && at(two, "Ten") is .None
+}
+
+test "a text shows at once, goes in pieces, and no older picture takes it away" {
+    let s = one_part("""
+    view main "T"
+    state name: string = "x"
+    Column gap=2
+        TextInput value<=>name placeholder="Name"
+        Text ("there " + name)
+    """)
+    let h = seen_of(mut s)
+    let seen = s.picture()
+    press(mut h, "Name")
+    h.key(.End)
+    let _ = there(mut h, mut s)
+    let field = node(h, .TextInput)
+    types(mut h, "abc")
+    assert h.model.a.pic.text(field, "value") == "xabc" && !shown(h).contains("there xabc")
+    // The first key went at once, the others wait for each other.
+    let first = there(mut h, mut s)
+    assert first.len() == 1 && (first[0] is .Text { text, .. }) && text == "xa"
+    back(mut h, mut seen, mut s)
+    assert h.model.a.pic.text(field, "value") == "xabc" && shown(h).contains("there xa|")
+    wait(mut h, 130)
+    types(mut h, "d")
+    let more = there(mut h, mut s)
+    // The size of the window comes along.
+    assert more.len() == 2 && (more[1] is .Text { text, .. }) && text == "xabc"
+    back(mut h, mut seen, mut s)
+    assert h.model.a.pic.text(field, "value") == "xabcd" && shown(h).contains("there xabc|")
+    wait(mut h, 130)
+    let _ = there(mut h, mut s)
+    back(mut h, mut seen, mut s)
+    assert shown(h).contains("there xabcd|")
+    // It has all of it now, so what the happ makes of it shows.
+    assert h.model.a.typed.len() == 0
+}
+
+test "a press takes along what was typed, and a password goes without being shown" {
+    let s = one_part("""
+    view main "T"
+    state key: string = ""
+    state name: string = ""
+    state got: string = ""
+    Column gap=2
+        TextInput value<=>key type="password" placeholder="Key"
+        TextInput value<=>name placeholder="Name"
+        Button "Save"
+            on click: set got = key + "/" + name
+        Text got
+    """)
+    let h = seen_of(mut s)
+    let seen = s.picture()
+    press(mut h, "Key")
+    types(mut h, "pass")
+    assert !shown(h).contains("p") && shown(h).contains("••••")
+    press(mut h, "Name")
+    types(mut h, "me")
+    press(mut h, "Save")
+    let all = there(mut h, mut s)
+    assert all[all.len() - 1] is .Do { .. }
+    back(mut h, mut seen, mut s)
+    assert shown(h).contains("pass/me")
+}
+
+test "components have their place, are told how large it is, and are moved, resized and shut" {
+    let s = happ.Stage.new(NOW)
+    s.put("desk", folder_of("""
+    view main "Desk"
+    state at: string = ""
+    state shut: string = ""
+    Column gap=0
+        Stack h=600 w=900
+            for p in ui.inside key p.id
+                Inside p.id x=(p.id == "a" ? 0 : 450) y=60 width=360 height=300 movable=true resizable=true closable=true
+                    on moved: set at = string(x) + " " + string(y) + " " + string(width) + " " + string(height)
+                    on closed: set shut = p.id
+        Text ("at " + at)
+        Text ("shut " + shut)
+    """), "test", "", "", "")
+    for id in ["a", "b"] { s.put(id, folder_of("""
+    view main "Part"
+    Column gap=1
+        Text (ui.component + " is " + string(ui.width) + " by " + string(ui.height))
+        Text "Below"
+    """), "test", "", "", "") }
+    let inside: Map<str, Vec<str>> = Map.new()
+    inside.insert("desk", ["a", "b"])
+    s.tree("desk", inside)
+    let h = seen_of(mut s)
+    let seen = s.picture()
+    wait(mut h, 16)
+    let _ = there(mut h, mut s)
+    back(mut h, mut seen, mut s)
+    assert shown(h).contains("a is 360 by 300") && shown(h).contains("b is 360 by 300")
+    let .Some(r) = at(h, "b is 360 by 300") else { assert false; return }
+    assert std.f32.abs(r.x - 450.0) < 1.0 && std.f32.abs(r.y - 60.0) < 2.0
+    // The handles come with the pointer.
+    assert at(h, "Close") is .None
+    h.input(.Move { x: 600.0, y: 200.0 })
+    h.redraw()
+    assert at(h, "Close") is .Some(_)
+    let up = pull(mut h, "Move", -90.0, 60.0)
+    // It goes along, and nothing is handed out yet.
+    let .Some(q) = at(h, "b is 360 by 300") else { assert false; return }
+    assert std.f32.abs(q.x - 360.0) < 1.0 && std.f32.abs(q.y - 120.0) < 2.0 && h.model.a.deeds().len() == 0
+    h.input(up)
+    h.redraw()
+    let _ = there(mut h, mut s)
+    back(mut h, mut seen, mut s)
+    // Parts of the layout, which is the whole window here: 1000 by 700.
+    assert shown(h).contains("at 0.36 0.1714 0.36 0.4286")
+    // Its layout put it nowhere else: it stays for a moment, then it is back.
+    let .Some(q) = at(h, "b is 360 by 300") else { assert false; return }
+    assert std.f32.abs(q.x - 360.0) < 1.0
+    wait(mut h, 3100)
+    let .Some(q) = at(h, "b is 360 by 300") else { assert false; return }
+    assert std.f32.abs(q.x - 450.0) < 1.0
+    h.input(.Move { x: 600.0, y: 210.0 })
+    h.redraw()
+    h.input(pull(mut h, "Resize", -60.0, -90.0))
+    h.redraw()
+    let _ = there(mut h, mut s)
+    back(mut h, mut seen, mut s)
+    assert shown(h).contains("at 0.45 0.0857 0.3 0.3")
+    wait(mut h, 3100)
+    h.input(.Move { x: 600.0, y: 211.0 })
+    h.redraw()
+    press(mut h, "Close")
+    let _ = there(mut h, mut s)
+    back(mut h, mut seen, mut s)
+    assert shown(h).contains("shut b")
+}
+
+test "the shell of a window shows a picture from elsewhere, and keeps apart what is done in which" {
+    let s = one_part("""
+    view main "T"
+    state n: int = 0
+    Column gap=2
+        Text ("there " + string(n) + " in " + string(ui.width) + "x" + string(ui.height))
+        Button "Add"
+            on click: set n = n + 1
+    """)
+    let h = window(App.new(folder_of("""
+    view main "Shell"
+    state side: int = 0
+    Column gap=0 h=700
+        Row gap=2
+            Button "Side"
+                on click: set side = side + 1
+            Text ("side " + string(side))
+        Inside "session" height=600
+        Inside "other" height=40
+    """), "", NOW, true))
+    // One that is shown only later leaves its place empty.
+    assert !shown(h).contains("not here")
+    h.model.a.show("session", s.picture())
+    h.redraw()
+    assert shown(h).contains("there 0")
+    press(mut h, "Side")
+    assert shown(h).contains("side 1") && h.model.a.deeds().len() == 0
+    press(mut h, "Add")
+    wait(mut h, 16)
+    let all = h.model.a.deeds()
+    assert all.len() == 2
+    for (id, d) in all { assert id == "session"; let _ = s.deed(d) }
+    h.model.a.show("session", s.picture())
+    h.redraw()
+    assert shown(h).contains("there 1 in 1000x600") && shown(h).contains("side 1")
+    h.model.a.unshow("session")
+    h.redraw()
+    assert !shown(h).contains("there")
+}
+
+test "a log is looked at here, without a word to elsewhere" {
+    let s = one_part("""
+    view main "T"
+    LogView [{seq=1, line="one"}, {seq=2, line="two"}] h=300
+    """)
+    let h = seen_of(mut s)
+    wait(mut h, 16)
+    let _ = there(mut h, mut s)
+    let key = h.model.a.pic.nodes[node(h, .Log)].key
+    let cmds = ui.Cmds.new<Msg>()
+    h.model.a.on(.LogFind { key, text: "tw" }, mut cmds)
+    h.model.a.on(.LogWrap { key }, mut cmds)
+    h.redraw()
+    assert h.model.a.eye_of(key).find == "tw" && h.model.a.eye_of(key).wraps && h.model.a.deeds().len() == 0
+}
+
+test "the first field of a page gets the keys when the page opens, a color stays as it is, and a button can be as wide as its column" {
+    let h = window(App.new(folder_of("""
+    view main "T"
+    state name: string = ""
+    state page: int = 0
+    Column gap=2 width=400
+        Box width=24 height=24 bg="#ff0000"
+        if page == 0
+            TextInput value<=>name placeholder="Name" focus=true
+        Button "Next" full=true
+            on click: set page = 1
+    """), "", NOW, true))
+    let .Some(e) = h.model.a.focus() else { assert false; return }
+    h.input(e)
+    h.redraw()
+    types(mut h, "ab")
+    assert shown(h).contains("ab|") && h.model.a.focus() is .None
+    let .Some(r) = at(h, "Next") else { assert false; return }
+    assert r.w > 390.0
+    let red = false
+    for k in h.model.a.looks { if k.bg is .Some(c) { if c.r > 0.99 && c.g < 0.01 { red = true } } }
+    assert red
+}
+
+test "a shell elsewhere is told how much fits, and shows its lines here" {
+    let s = one_part("""
+    view main "T"
+    Terminal "sh" wire="pty" h=300
+    """)
+    let h = seen_of(mut s)
+    let seen = s.picture()
+    wait(mut h, 16)
+    let all = there(mut h, mut s)
+    let fits = false
+    for d in all { if d is .Fits { cols, rows, .. } { fits = cols > 60 && rows == 15 } }
+    assert fits
+    for (_, w) in s.wants() {
+        match w {
+            .Follow { id, .. } => { s.stream_open(id); s.heard(id, "pty.output", "{\"from\":\"0\",\"data_b64\":\"aGkgG1szMW1yZWQ=\"}") }
+            .Call { id, .. } => s.reply(id, .Ok("{\"result\":{\"attachment_id\":\"at\",\"role\":\"writer\",\"applied_seq\":\"0\"}}"))
+            _ => {}
+        }
+    }
+    back(mut h, mut seen, mut s)
+    assert names_in(h).contains("hi |red|")
+    press(mut h, "Terminal")
+    h.input(.Commit { text: "l" })
+    let keys = there(mut h, mut s)
+    assert keys.len() == 1 && (keys[0] is .Keys { bytes, .. }) && bytes == [108u8]
+}
+
+test "a page with a table of 500 rows is quick to type in" {
+    let s = one_part("""
+    view main "T"
+    state find: string = ""
+    Column gap=2
+        TextInput value<=>find placeholder="Find"
+        Table lists.range(500).map(i, {id=i, name="Name of " + string(i), state="here", more="something longer about " + string(i)}) as r key=r.id page_size=0
+            Col "Name"
+                Text r.name
+            Col "State"
+                Text r.state
+            Col "More"
+                Text r.more
+    """)
+    let a = App.over(s.picture(), NOW, hero.theme.Theme.skin(.Dark, .Violet))
+    let act = a.pic.change_of(3)
+    assert act > 0
+    let cmds = ui.Cmds.new<Msg>()
+    provide { std.sys.Clock.Live } {
+        let t = std.sys.Clock.now()
+        for i in 0..10 { a.on(.Type { act, text: "x$i", hush: false }, mut cmds) }
+        let each = (std.sys.Clock.now() - t) / 10000000
+        // Milliseconds for a key.
+        assert each < 20u64
+    }
+}

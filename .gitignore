@@ -65,6 +65,7 @@ Thumbs.db
 /lib/*
 !/lib/happ/
 !/lib/happ_draw/
+!/lib/happ_scenes/
 !/lib/router_client/
 
 # `make` writes the commit in it
