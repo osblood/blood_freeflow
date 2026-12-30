@@ -1,0 +1,96 @@
+/// Which session was at work when the program ended by itself. A failure in the engine ends the whole program, and
+/// hero_proc starts it again. A session that does that each time would keep it from everybody, so after the second time
+/// it is not opened any more, until somebody goes to a step of it on purpose.
+///
+/// The record is one small file beside the database. What is written to a file is there after an abort: the system
+/// has it. It has three lines: the session that is worked on now, when the program began, and all sessions that run.
+/// A normal stop empties it.
+namespace freeflow
+
+/// So often a session may have been at work at a crash.
+priv const MOST_CRASHES: u64 = 2
+/// When nobody knows which session it was: a program that ended sooner than this after its start ended for the same reason.
+priv const SOON_MS: i64 = 60000
+
+/// What the record says now.
+pub struct Record { pub since: i64 = 0, pub at: str = "", pub all: str = "", pub over: bool = false }
+
+/// Writes the record. Each is called with the lock on all sessions.
+pub shareable service Trace {
+    /// From now on this session is worked on.
+    fn on(sid: str)
+    fn off()
+    /// These sessions run.
+    fn running(all: Vec<str>)
+    /// The program was told to stop: what comes now is no crash.
+    fn end()
+}
+
+pub layer Trace.At(fd: std.os.Fd, now: std.sync.Mutex<Record>): Trace needs { std.sys.Fs } {
+    fn on(sid: str) { now.with { mut r => if r.at != sid { r.at = sid.clone(); put_record(fd, r) } } }
+    fn off() { now.with { mut r => if r.at != "" { r.at = ""; put_record(fd, r) } } }
+    fn running(all: Vec<str>) {
+        let words = std.text.join([x.clone() for x in all], " ")
+        now.with { mut r => if r.all != words { r.all = words; put_record(fd, r) } }
+    }
+    fn end() { now.with { mut r => r.over = true; std.sys.Fs.truncate(fd, 0) ?? () } }
+}
+
+/// For tests, and when another program has the record.
+pub layer Trace.None: Trace {
+    fn on(sid: str) {}
+    fn off() {}
+    fn running(all: Vec<str>) {}
+    fn end() {}
+}
+
+/// In one write, so it is never half there. What is left of a longer one before it stands after the third line, and is not read.
+priv fn put_record(fd: std.os.Fd, r: Record) needs { std.sys.Fs } {
+    if r.over { return }
+    let _ = std.sys.Fs.write_at(fd, 0, std.bytes.of_str("${r.at}\n${r.since}\n${r.all}\n")) ?? 0
+}
+
+/// Counts a crash with the sessions that it can be of. `text` is the record as the program left it: empty after a normal stop.
+pub fn count_crash(text: str, now: i64) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } {
+    let lines = text.split("\n")
+    if lines.len() < 4 { return }
+    let at = lines[0].trim()
+    if at != "" { return one_more(at, true) }
+    // It was in none of them. When it did not live long, then one of those that ran is the likely reason; else each begins at one.
+    let soon = now - (std.text.parse_i64(lines[1]) ?? 0) < SOON_MS
+    for sid in lines[2].split(" ") { if sid != "" { one_more(sid, soon) } }
+}
+
+priv fn one_more(sid: str, again: bool) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } {
+    try {
+        // It can be deleted.
+        if store.find<KeptSession>(sid)? is .Some(k) {
+            k.crashes = if again { k.crashes + 1 } else { std.num.max(k.crashes, 1u64) }
+            let _ = store.set(k)?
+            std.sys.Stdio.eprintln("the program ended without being told to, with session $sid at work: ${k.crashes} of $MOST_CRASHES")
+        }
+    } catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("session $sid: its crash is not counted: $text") }
+}
+
+/// Why a session is not opened. `back`: there is a step before the one that is shown.
+pub struct Closed { pub why: str, pub back: bool }
+
+pub fn why_closed(k: KeptSession) -> Option<Closed> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    if k.crashes < MOST_CRASHES { return .None }
+    let back = back_of([(s.nr, s.after) for s in steps_of(k.sid ?? "")?], k.now) != 0
+    let what = if back { "Go one step back to open it there, or begin a new session." } else { "Begin a new session." }
+    .Some(Closed { why: "Freeflow stopped $MOST_CRASHES times while it worked on this session, so it does not open it any more. All its steps are still there. $what", back })
+}
+
+pub fn closed_fault(c: Closed) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32061, text: c.why.clone() } }
+
+/// The data of `session.over` for a window that wants to follow it.
+pub fn closed_json(c: Closed) -> str { "{\"why\":${std.json.encode(c.why)},\"crashed\":true,\"back\":${c.back}}" }
+
+/// Somebody goes to a step of it, or changes its view, while it does not run: then it may try again.
+pub fn forgive(sid: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let k = store.get<KeptSession>(sid)?
+    if k.crashes == 0 { return }
+    k.crashes = 0
+    let _ = store.set(k)?
+}

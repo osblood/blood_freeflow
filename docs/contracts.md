@@ -184,6 +184,10 @@ Each window has a stream of its own, and its numbers begin at 1. To open it agai
 
 - A trap in Blood, such as an index out of bounds, ends the whole program, also when it is in a task of its own. `catch` does not see it. A happ that is wrong gives a line that says so. A trap is a mistake in our own code, which an odd happ or answer can bring out.
 - hero_proc starts the program again after a second. Windows open their stream again and get the session at its last step. It gives up after 10 times in a row in which the program did not run for 30 seconds.
+- After the second crash with the same session at work, that session is not opened by itself any more; the others go on. It stays in `session_mine` with its steps, and `session_read` gives them. A normal stop is never counted.
+- The window gets that on the stream, as its first and last event: `session.over` with `{"why": "…", "crashed": true, "back": true}`. `why` is the text to show. `crashed` is only there in this case. `back`: there is a step before the one of now. A deed gets the same text as an error, with code -32061.
+- What a window can offer: "One step back" is `session_go` with `where: "back"`, then open the stream again; only when `back` is true. "Begin a new session" is `session_begin`. "Try again" is `session_go` with the id of the step of now. Each `session_go` to a step, and each `view_*`, lets the closed session try again, and its count begins at 0.
+- Which session was at work stands in a small file beside the database (`….sqlite.running`). When a crash was in no session, each that ran counts; for two of such crashes to close one, the second has to come within a minute after a start.
 
 ## Asked of the engine
 

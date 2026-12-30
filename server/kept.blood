@@ -33,6 +33,8 @@ pub struct KeptSession {
     pub last: str = ""
     /// The view of now when it has more than the step that is shown, such as a text that was typed. Else "".
     pub typed: str = ""
+    /// How often the program ended by itself while it worked on this session: see crashes.blood.
+    pub crashes: u64 = 0
 }
 
 @derive(store.Obin, std.Json)
@@ -93,7 +95,7 @@ impl store.Rules for KeptStep {}
 
 /// Opens the rows; called at the start. `shape` gets another word when a type above changes.
 pub fn open_kept() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault } {
-    if store.open(store.Domain { name: DOMAIN, oschema: 7, shape: "2", kinds: ["space", "session", "step"], fields: index_columns() })? {
+    if store.open(store.Domain { name: DOMAIN, oschema: 7, shape: "3", kinds: ["space", "session", "step"], fields: index_columns() })? {
         store.index_all<KeptSpace>()?
         store.index_all<KeptSession>()?
         store.index_all<KeptStep>()?

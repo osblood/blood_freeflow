@@ -27,7 +27,7 @@ priv layer App: rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, Happs
 
 /// The server, with the tasks that make calls, follow streams and keep time.
 priv fn run(server: rpcbin.Server) -> u8
-    needs { sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { Trace, sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     let watch = rpcbin.stop_signals()?
@@ -53,7 +53,7 @@ priv fn run(server: rpcbin.Server) -> u8
 
 /// All of it as params: a layer may not hold a local.
 priv fn serve_with(server: rpcbin.Server, socket: str, bus: rpcbin.Bus, state: std.sync.Mutex<rpcbin.BusState>, all: std.sync.Mutex<AllRuns>, library: std.sync.Mutex<Library>, live: std.sync.Mutex<Set<str>>, jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, news: std.sync.Channel<News>, watch: std.sys.SignalWatcher) -> u8
-    needs { sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { Trace, sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 {
     provide { rpcbin.Live.On(bus.state, bus.due), Happs.Live(socket, server.carried, library) } { provide { Runs.On(all, jobs, follows, news, live) } {
         let over = std.sync.Atomic.new(false)
@@ -66,6 +66,7 @@ priv fn serve_with(server: rpcbin.Server, socket: str, bus: rpcbin.Bus, state: s
                 })
             }
             let code = provide { App } { rpcbin.serve_until_told(server, bus, watch) }
+            Trace.end()
             // What somebody was typing is there again after the next start.
             keep_all_typed(all)
             // Then every task comes to its end.
@@ -80,6 +81,31 @@ priv fn serve_with(server: rpcbin.Server, socket: str, bus: rpcbin.Bus, state: s
     } }
 }
 
+/// A layer may not hold a local, so these are params.
+priv fn with_record(server: rpcbin.Server, fd: std.os.Fd, now: std.sync.Mutex<Record>) -> u8
+    needs { sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{ provide { Trace.At(fd, now) } { run(server)? } }
+
+/// Runs it with the record of which session is at work, after it counted what the last run left there.
+priv fn traced(server: rpcbin.Server, file: str) -> u8
+    needs { sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let fd = std.sys.Fs.open(file, .ReadWriteCreate)?
+    defer std.sys.Fs.close(move fd) ?? ()
+    // Another one that runs with the same rows has it: then this one leaves it alone.
+    if (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) is .Err(_) { return provide { Trace.None } { run(server)? } }
+    let left = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, 100000, mut left)?
+    count_crash(left.to_str() ?? "", millis())
+    std.sys.Fs.truncate(fd, 0)?
+    let now = std.sync.Mutex.new(Record { since: millis() })
+    let code = try { with_record(server, fd, now)? }
+    let _ = std.sync.Mutex.into_inner(move now)
+    code?
+}
+
 /// `--server`: opens the rows and serves until it is told to stop.
 priv fn serve_as(name: str, file: str, about: command_line.About) -> u8
     needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
@@ -89,7 +115,7 @@ priv fn serve_as(name: str, file: str, about: command_line.About) -> u8
         provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(NAME, 0) } {
             store.make_tables()?
             open_kept()?
-            run(server)?
+            traced(server, "$file.running")?
         }
     } catch {
         rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("$file: $text"); 1 },

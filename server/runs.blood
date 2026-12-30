@@ -8,6 +8,8 @@ pub struct AllRuns {
     pub first: Map<str, str> = Map.new()
     pub born: u64 = 0
     pub watches: u64 = 0
+    /// Windows that want to follow a session that is not opened: they hear why, and their stream ends.
+    pub refused: Vec<(str, str, i64)> = []
 }
 
 /// Something to do outside the lock.
@@ -58,7 +60,7 @@ pub service Runs {
 }
 
 pub layer Runs.On(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, news: std.sync.Channel<News>, live: std.sync.Mutex<Set<str>>): Runs
-    needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Live, Happs }
+    needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Live, Happs, Trace }
 {
     fn act(sid: str, who: rpcbin.SessionInfo, deed: str) fails { rpcbin.Fault } {
         let d = happ.Deed.decode(deed) catch { std.Malformed { .. } => fail store.refused("deed: this is not what a window sends") }
@@ -66,7 +68,9 @@ pub layer Runs.On(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, fol
         let now = millis()
         let out = all.with({ mut a =>
             let .Some(r) = a.runs.remove(sid) else { return Result.Err(closed()) }
+            Trace.on(sid)
             let done = try deed_in(mut r, mut a.first, who, d, now)
+            Trace.off()
             a.runs.insert(sid.clone(), move r)
             done
         })?
@@ -82,12 +86,16 @@ pub layer Runs.On(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, fol
         let got = fetch(whats)
         if !running {
             let done = apply(mut seen, c, services, got)?
-            return (done.id.clone(), write_step(sid, name_of(who), done.id, done.words, view_text(seen))?)
+            let nr = write_step(sid, name_of(who), done.id, done.words, view_text(seen))?
+            forgive(sid)?
+            return (done.id.clone(), nr)
         }
         let now = millis()
         let (id, nr, out) = all.with({ mut a =>
             let .Some(r) = a.runs.remove(sid) else { return Result.Err(closed()) }
+            Trace.on(sid)
             let done = try change_in(mut r, mut a.first, who, c, got, now)
+            Trace.off()
             a.runs.insert(sid.clone(), move r)
             done
         })?
@@ -105,7 +113,7 @@ pub layer Runs.On(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, fol
         let .Some(v) = want else { fail missing("There is no step `$to` in this session") }
         let got = fetch(whats_of(v))
         write_now(sid, nr)?
-        if !runs_now(all, sid) { return nr }
+        if !runs_now(all, sid) { forgive(sid)?; return nr }
         let now = millis()
         let out = all.with({ mut a =>
             let .Some(r) = a.runs.remove(sid) else { return Result.Err(closed()) }
@@ -114,8 +122,10 @@ pub layer Runs.On(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, fol
             r.doings = []
             r.now = nr
             r.kept = v.clone()
+            Trace.on(sid)
             arrange(mut r, v, got, now)
             let out = draw(mut r, mut a.first)
+            Trace.off()
             tell_moved(mut r)
             a.runs.insert(sid.clone(), move r)
             .Ok(out)
@@ -125,6 +135,12 @@ pub layer Runs.On(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, fol
     }
     fn looks(sid: str) -> freeflow.space.Component fails { rpcbin.Fault } { looks_now(all, sid)? }
     fn watch(sid: str, who: rpcbin.SessionInfo) -> str fails { rpcbin.Fault } {
+        if why_closed(store.get<KeptSession>(sid)?)? is .Some(c) {
+            let since = millis()
+            let topic = all.with { mut a => a.watches += 1; let topic = "session/$sid/${a.watches}"; a.refused.push((topic.clone(), closed_json(c), since)); topic }
+            let _ = news.send(.Look)
+            return topic
+        }
         start(all, jobs, follows, live, sid, who)?
         let now = millis()
         let topic = all.with { mut a =>
@@ -143,7 +159,7 @@ pub layer Runs.On(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, fol
         topic
     }
     fn stop(sid: str, why: str) {
-        let gone = all.with { mut a => a.runs.remove(sid) }
+        let gone = all.with { mut a => let gone = a.runs.remove(sid); Trace.running(a.runs.keys()); gone }
         if gone is .Some(r) { put_down(r, live, why) }
     }
     fn space_changed(space: KeptSpace) {
@@ -154,7 +170,7 @@ pub layer Runs.On(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, fol
             a.runs.for_each_mut({ _, mut r =>
                 if r.space != sid { return }
                 r.start = start.clone()
-                if r.services != space.services { reach_changed(mut r, space.services, now) }
+                if r.services != space.services { Trace.on(r.sid); reach_changed(mut r, space.services, now); Trace.off() }
                 tell_moved(mut r)
             })
         }
@@ -210,10 +226,11 @@ priv fn looks_now(all: std.sync.Mutex<AllRuns>, sid: str) -> freeflow.space.Comp
 
 /// Lets a session run, from the step that it shows. One that runs already goes on.
 priv fn start(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, live: std.sync.Mutex<Set<str>>, sid: str, who: rpcbin.SessionInfo)
-    needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Live, Happs } fails { rpcbin.Fault }
+    needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Live, Happs, Trace } fails { rpcbin.Fault }
 {
     if runs_now(all, sid) { return }
     let k = store.get<KeptSession>(sid)?
+    if why_closed(k)? is .Some(c) { fail closed_fault(c) }
     let space = store.get<KeptSpace>(k.space_sid)?
     let steps = steps_of(sid)?
     let looks = empty_view()
@@ -229,10 +246,13 @@ priv fn start(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows
         a.born += 1
         let r = new_run(sid, a.born, space, k, looks, ways, who, now)
         r.kept = kept.clone()
+        Trace.on(sid)
         arrange(mut r, looks, got, now)
         let out = draw(mut r, mut a.first)
+        Trace.off()
         r.said = moved_json(r)
         a.runs.insert(sid.clone(), move r)
+        Trace.running(a.runs.keys())
         out
     }
     send_out(jobs, follows, live, out)
@@ -380,12 +400,12 @@ pub fn listen(router: str, follows: std.sync.Channel<Stream>, news: std.sync.Cha
 
 /// Keeps time for all sessions: brings what was heard to them, greets new windows, and puts down what nobody looks at.
 pub fn keep(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, news: std.sync.Channel<News>, live: std.sync.Mutex<Set<str>>, bus: std.sync.Mutex<rpcbin.BusState>, stop: std.sync.Atomic<bool>)
-    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio, rpcbin.Live, Happs }
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio, rpcbin.Live, Happs, Trace }
 {
     let checked = millis()
     while !stop.load(.Acquire) {
         // Quick while a window is awaited, slow when nothing runs.
-        let wait: u64 = all.with { mut a => let ms: u64 = 1000; a.runs.for_each({ _, r => if ms > 50 { ms = 50 }; for w in r.watchers { if !w.followed { ms = 4 } } }); ms }
+        let wait: u64 = all.with { mut a => let ms: u64 = 1000; a.runs.for_each({ _, r => if ms > 50 { ms = 50 }; for w in r.watchers { if !w.followed { ms = 4 } } }); if !a.refused.is_empty() { ms = 4 }; ms }
         let batch: Vec<News> = []
         if news.recv_timeout(wait * 1000000) is .Ok(n) { batch.push(n); while news.try_recv() is .Ok(m) { batch.push(m) } }
         let now = millis()
@@ -394,10 +414,14 @@ pub fn keep(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows: 
         all.with { mut a =>
             for sid in a.runs.keys() {
                 let .Some(r) = a.runs.remove(sid) else { continue }
+                Trace.on(sid)
                 turn(mut r, mut a.first, batch, bus, now, mut out) catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("session $sid: $text") }
                 for w in to_try(mut r, now, RETRY_MS) { broken.push((sid.clone(), w.clone())) }
                 if r.watchers.is_empty() && now - r.used_at > IDLE_MS { keep_typed(r); put_down(r, live, "") } else { a.runs.insert(sid.clone(), move r) }
             }
+            Trace.off()
+            Trace.running(a.runs.keys())
+            a.refused = [x.clone() for x in a.refused if !told_why(x, bus, now)]
         }
         send_out(jobs, follows, live, out)
         if now - checked > CHECK_MS {
@@ -406,6 +430,14 @@ pub fn keep(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows: 
         }
         if !broken.is_empty() { mend(all, jobs, follows, live, broken) }
     }
+}
+
+/// True: this window heard why, or it never came.
+priv fn told_why(x: (str, str, i64), bus: std.sync.Mutex<rpcbin.BusState>, now: i64) -> bool needs { rpcbin.Live } {
+    let (topic, json, since) = x
+    if !rpcbin.is_followed(bus, topic) && now - since <= LATE_MS { return false }
+    rpcbin.Live.finish(topic, "session.over", json)
+    true
 }
 
 /// One session, one time around.
@@ -459,14 +491,16 @@ priv fn greet(mut r: Run, bus: std.sync.Mutex<rpcbin.BusState>, now: i64) needs 
 }
 
 /// Tries again to show what could not be shown, such as a component of a service that did not run.
-priv fn mend(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, live: std.sync.Mutex<Set<str>>, broken: Vec<(str, str)>) needs { std.sys.Clock, rpcbin.Live, Happs } {
+priv fn mend(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, live: std.sync.Mutex<Set<str>>, broken: Vec<(str, str)>) needs { std.sys.Clock, rpcbin.Live, Happs, Trace } {
     let got = fetch([w.clone() for (_, w) in broken])
     let now = millis()
     let out: Vec<Send> = []
     all.with { mut a =>
         for (sid, _) in broken {
             let .Some(r) = a.runs.remove(sid) else { continue }
+            Trace.on(sid)
             if try_again(mut r, got, now) { for s in draw(mut r, mut a.first) { out.push(s.clone()) } }
+            Trace.off()
             a.runs.insert(sid.clone(), move r)
         }
     }

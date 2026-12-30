@@ -1,0 +1,46 @@
+namespace freeflow
+
+priv const WHEN: i64 = 1798761600000
+
+/// The sids of so many sessions.
+priv fn some_sessions(count: u64) -> Vec<str> needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
+    store.make_tables()?
+    open_kept()?
+    let space = store.put(KeptSpace { name: "test_crash", start: view_text(empty_view()) })?
+    let out: Vec<str> = []
+    for _ in 0..count { out.push((write_session(space.sid ?? "", "box", view_text(empty_view()), "Opened test_crash")?.sid ?? "").clone()) }
+    out
+}
+
+priv fn crashes(sid: str) -> u64 needs { sql.Db, store.Place } fails { rpcbin.Fault } { store.get<KeptSession>(sid)?.crashes }
+
+test "the session that was at work is counted, and not the others; the second time it is closed" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(NAME, 0) } {
+        let s = some_sessions(2)?
+        count_crash("${s[0]}\n$WHEN\n${s[0]} ${s[1]}\n", WHEN + 5000)
+        assert crashes(s[0])? == 1 && crashes(s[1])? == 0 && why_closed(store.get<KeptSession>(s[0])?)? is .None
+        // However long it went well in between. What a longer record left behind the third line says nothing.
+        count_crash("${s[0]}\n$WHEN\n${s[0]}\n ${s[1]}\n", WHEN + 90000000)
+        let .Some(c) = why_closed(store.get<KeptSession>(s[0])?)? else { fail missing("it is not closed") }
+        assert !c.back && c.why.ends_with("Begin a new session.")
+        let _ = write_step(s[0], "box", "", "Something", view_text(empty_view()))?
+        let .Some(c) = why_closed(store.get<KeptSession>(s[0])?)? else { fail missing("it is not closed any more") }
+        assert c.back && c.why.contains("Go one step back")
+        forgive(s[0])?
+        assert why_closed(store.get<KeptSession>(s[0])?)? is .None && crashes(s[1])? == 0
+    }
+}
+
+test "a normal stop is no crash, and one that nobody was at work in counts for all that ran, when it comes soon again" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(NAME, 0) } {
+        let s = some_sessions(2)?
+        for text in ["", "\n", "\n$WHEN\n\n", "999999\n$WHEN\n999999\n"] { count_crash(text, WHEN + 5000) }
+        assert crashes(s[0])? == 0 && crashes(s[1])? == 0
+        // The power went, and a month later again.
+        count_crash("\n$WHEN\n${s[0]}\n", WHEN + 90000000)
+        count_crash("\n$WHEN\n${s[0]}\n", WHEN + 90000000)
+        assert crashes(s[0])? == 1
+        count_crash("\n$WHEN\n${s[0]} ${s[1]}\n", WHEN + 5000)
+        assert crashes(s[0])? == 2 && crashes(s[1])? == 1
+    }
+}
