@@ -1,0 +1,49 @@
+# One component at the side, and the rest beside it. A place is `side` or `main`. When nobody said which, the first of
+# several stands at the side.
+view main "Sidebar"
+
+use blood_freeflow.session
+
+let all = ui.inside
+let named = all.filter(c, c.place == "side")
+let side = size(named) > 0 ? named : size(all) > 1 ? all.filter(c, c.place != "main").slice(0, 1) : []
+let main = all.filter(c, !side.exists(s, s.id == c.id))
+let edge = ui.width < 1200 ? 4 : 6
+let wide = ui.width < 1200 ? 280 : 340
+# Too narrow for a side: then it stands on top.
+let slim = ui.width < 720 || size(main) == 0
+
+action close(id: string) = call blood_freeflow.session.view_remove(req={sid=ui.session, component=id})
+    on err: toast danger err.message
+
+if size(all) == 0
+    Column width="fill" height="fill" align=center justify=center gap=1.5
+        Text "Nothing here yet" size=17 weight=medium
+        Text "Add a component to begin." tone=mut
+elif size(all) == 1
+    Column width="fill" height="fill" pad=edge
+        Inside all[0].id width="fill" height="fill" closable=true
+            on closed: close(id=all[0].id)
+elif slim
+    Scroll width="fill" height="fill" gap=8 pad=edge
+        for c in side + main key c.id
+            Inside c.id width="fill" closable=true
+                on closed: close(id=c.id)
+else
+    Row width="fill" height="fill" align=start gap=(edge * 1.5) pad=edge
+        if size(side) == 1
+            Inside side[0].id width=wide height="fill" closable=true
+                on closed: close(id=side[0].id)
+        else
+            Scroll width=wide height="fill" gap=7
+                for c in side key c.id
+                    Inside c.id width="fill" closable=true
+                        on closed: close(id=c.id)
+        if size(main) == 1
+            Inside main[0].id width="fill" height="fill" closable=true
+                on closed: close(id=main[0].id)
+        else
+            Scroll width="fill" height="fill" gap=8
+                for c in main key c.id
+                    Inside c.id width="fill" closable=true
+                        on closed: close(id=c.id)

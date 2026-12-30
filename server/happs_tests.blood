@@ -1,0 +1,16 @@
+namespace freeflow
+
+test "a list of the router is read, and our own happs are left out of it" {
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[{\"service\":\"hero_proc\",\"title\":\"Proc\",\"hash\":\"ab\",\"kind\":\"happs2\",\"happ\":{\"name\":\"proc\",\"title\":\"Processes\",\"core\":false}},{\"service\":\"blood_freeflow\",\"hash\":\"cd\",\"happ\":{\"name\":\"free\"}}]}"
+    let .Ok(all) = read_list(body) else { fail std.Malformed { at: 0 } }
+    assert all.len() == 1 && all[0].happ.title == "Processes" && all[0].hash == "ab"
+    assert read_list("{\"error\":{\"message\":\"no\"}}") is .Err("hero_router: no")
+    assert read_list("what") is .Err(_)
+}
+
+test "the forms of a happ, and a page when it names none" {
+    let o = offer_of("s", "h", [happ.Text { path: "happ.otoml", text: "O:\ntitle = \"T\"\nlayout = true\n[forms.card]\nwidth = [1, 2]\n[forms.row]\n" }])
+    assert o.r#is == "s/h" && o.title == "T" && o.layout && o.forms == ["card", "row"]
+    let p = offer_of("s", "h", [happ.Text { path: "happ.otoml", text: "O:\n[x]\nlayout = true\n" }])
+    assert p.title == "h" && !p.layout && p.forms == ["page"]
+}

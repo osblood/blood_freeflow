@@ -1,0 +1,48 @@
+/// The layouts that this program carries can be read, and put things where they should stand.
+namespace freeflow
+
+/// `things`: what stands in it, in the form of hview. "": as the engine says.
+priv fn layout_folder(name: str, things: str) -> happ.Folder needs { Inside } {
+    let own = carried()
+    let texts: Vec<happ.Text> = match open_pack(own.files, std.enc.hex_str(own.hash)) { .Ok(s) => match texts_of(s, name, NAME) { .Ok((_, t)) => t, .Err(_) => [] }, .Err(_) => [] }
+    if things != "" { for i in 0..texts.len() { texts[i].text = texts[i].text.replace("ui.inside", things).replace("Inside ", "Box ") } }
+    happ.open_texts(texts)
+}
+
+/// Where each component stands in a window of 1240 to 820: `id x y width height`.
+priv fn stands(name: str, things: str) -> str needs { Inside } {
+    let f = layout_folder(name, things)
+    for p in f.prog.problems { return "${p.file}:${p.line} ${p.text}" }
+    let rt = happ.Rt.new(move f.prog, "main", 1798761600000)
+    rt.expand()
+    let out: Vec<str> = []
+    for i in 1..rt.nodes.len() { if rt.text(i, "closable") == "true" { out.push("${rt.text(i, "pos")} ${rt.text(i, "x")} ${rt.text(i, "y")} ${rt.text(i, "width")} ${rt.text(i, "height")}") } }
+    std.text.join(out, "|")
+}
+
+test "the layouts can be read" { provide { Inside } {
+    let bad = ""
+    for name in ["free", "rows", "sidebar"] {
+        let f = layout_folder(name, "")
+        for p in f.prog.problems { bad.push("$name ${p.file}:${p.line} ${p.text}; ") }
+        assert f.about.layout && f.about.title != ""
+    }
+    assert bad == ""
+} }
+
+test "free: what nobody put anywhere gets a good place" { provide { Inside } {
+    assert stands("free", "[{id=\"a\", place=\"\"}]") == "a 24 24 1192 772"
+    assert stands("free", "[{id=\"a\", place=\"\"}, {id=\"b\", place=\"\"}]") == "a 24 24 582 772|b 634 24 582 772"
+    assert stands("free", "[{id=\"a\", place=\"\"}, {id=\"b\", place=\"\"}, {id=\"c\", place=\"\"}]") == "a 24 24 582 772|b 634 24 582 372|c 634 424 582 372"
+    // Beside what somebody put there, not under it.
+    assert stands("free", "[{id=\"a\", place=\"0 0 1 0.5\"}, {id=\"b\", place=\"\"}]") == "a 24 24 1192 372|b 24 424 1192 372"
+    assert stands("free", "[{id=\"a\", place=\"0.5 0 0.5 1\"}, {id=\"b\", place=\"\"}]") == "a 634 24 582 772|b 24 24 582 772"
+    // A place in the words of another layout is none.
+    assert stands("free", "[{id=\"a\", place=\"side\"}]") == "a 24 24 1192 772"
+} }
+
+test "rows go by their number, and the sidebar has one at the side" { provide { Inside } {
+    assert stands("rows", "[{id=\"a\", place=\"2\"}, {id=\"b\", place=\"\"}, {id=\"c\", place=\"1\"}]") == "c   fill |a   fill |b   fill "
+    assert stands("sidebar", "[{id=\"a\", place=\"\"}, {id=\"b\", place=\"side\"}, {id=\"c\", place=\"\"}]") == "b   340 fill|a   fill |c   fill "
+    assert stands("sidebar", "[{id=\"a\", place=\"\"}, {id=\"b\", place=\"\"}]") == "a   340 fill|b   fill fill"
+} }

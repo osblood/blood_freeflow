@@ -1,0 +1,115 @@
+/// Freeflow as a service: its wiring, and its server. The standard commands, such as `--start` and `--status`, are in
+/// the library `command_line`.
+namespace freeflow
+
+pub const VERSION: str = "0.1.0"
+priv const ABOUT: str = "Freeflow: spaces in which people and agents work with the services of a Hero"
+
+priv const OWN: str = "
+  --server NAME FILE          run the server here under another name, with another database: for tests
+"
+
+/// `COMMIT` is in `stamp.blood`, which `make` writes.
+priv fn about(carried: rpcbin.Carried) -> command_line.About { command_line.About { name: NAME, version: VERSION, line: ABOUT, commit: COMMIT, own: OWN, carried: carried.clone() } }
+
+/// What runs for each call. Each method writes what it writes in one go by itself: none keeps a transaction open
+/// while it waits for another service.
+priv layer App: rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, Happs, Runs } {
+    fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
+        may_use(who)?
+        provide { rpcbin.Caller.Is(who) } { provide { freeflow.space.SpaceApi.Live, freeflow.session.SessionApi.Live } { rpc_dispatch(index, who, params)? } }
+    }
+    fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } {
+        may_use(who)?
+        provide { rpcbin.Caller.Is(who) } { provide { freeflow.space.SpaceApi.Live, freeflow.session.SessionApi.Live } { rpc_follow(index, who, query)? } }
+    }
+}
+
+/// The server, with the tasks that make calls, follow streams and keep time.
+priv fn run(server: rpcbin.Server) -> u8
+    needs { sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let watch = rpcbin.stop_signals()?
+    let bus = rpcbin.Bus.new()
+    let all = std.sync.Mutex.new(AllRuns {})
+    let library = std.sync.Mutex.new(Library {})
+    let none: Set<str> = Set.new()
+    let live = std.sync.Mutex.new(none)
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let follows = std.sync.Channel.unbounded<Stream>()
+    let news = std.sync.Channel.unbounded<News>()
+    let code = serve_with(server, router_client.router_socket(), bus, bus.state, all, library, live, jobs, follows, news, watch)
+    std.sync.Channel.release(move news)
+    std.sync.Channel.release(move follows)
+    std.sync.Channel.release(move jobs)
+    let _ = std.sync.Mutex.into_inner(move live)
+    let _ = std.sync.Mutex.into_inner(move library)
+    let _ = std.sync.Mutex.into_inner(move all)
+    rpcbin.Bus.close(move bus)
+    std.sys.Signals.close(move watch) ?? ()
+    code
+}
+
+/// All of it as params: a layer may not hold a local.
+priv fn serve_with(server: rpcbin.Server, socket: str, bus: rpcbin.Bus, state: std.sync.Mutex<rpcbin.BusState>, all: std.sync.Mutex<AllRuns>, library: std.sync.Mutex<Library>, live: std.sync.Mutex<Set<str>>, jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, news: std.sync.Channel<News>, watch: std.sys.SignalWatcher) -> u8
+    needs { sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+{
+    provide { rpcbin.Live.On(bus.state, bus.due), Happs.Live(socket, server.carried, library) } { provide { Runs.On(all, jobs, follows, news, live) } {
+        let over = std.sync.Atomic.new(false)
+        scope {
+            let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            // One loop: with more, a release build is refused (as in rpcbin, Blood 0.0.26).
+            for n in 0..CALLERS + FOLLOWERS + 2 {
+                tasks.push_linear(fork {
+                    if n == 0 { store.keep_on_disk() } else if n == 1 { keep(all, jobs, follows, news, live, state, over) } else if n < CALLERS + 2 { work(socket, server.router, jobs, news) } else { listen(socket, follows, news, live) }
+                })
+            }
+            let code = provide { App } { rpcbin.serve_until_told(server, bus, watch) }
+            // Then every task comes to its end.
+            live.with { mut l => l.clear() }
+            over.store(true, .Release)
+            jobs.close()
+            follows.close()
+            std.tasks.scope_token().cancel()
+            for t in move tasks { std.tasks.Task.join_ok(move t) }
+            code
+        }
+    } }
+}
+
+/// `--server`: opens the rows and serves until it is told to stop.
+priv fn serve_as(name: str, file: str, about: command_line.About) -> u8
+    needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+{
+    let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(name), carried: about.carried.clone() }
+    try {
+        provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(NAME, 0) } {
+            store.make_tables()?
+            open_kept()?
+            run(server)?
+        }
+    } catch {
+        rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("$file: $text"); 1 },
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$name: $kind"); 1 },
+        e => { std.sys.Stdio.eprintln("$file: $e"); 1 },
+    }
+}
+
+/// The usual database. Its folder is made when it is not there.
+priv fn usual_file() -> str needs { std.sys.Env, std.sys.Fs } {
+    let folder = "${std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"}/$NAME"
+    std.sys.Fs.make_dir_all(folder) ?? ()
+    "$folder/$NAME.sqlite"
+}
+
+pub fn run_main() -> u8 needs { std.sys.Host, std.tasks.Tasks, Inside, Allocator } {
+    let args = std.os.args()
+    // All of services/blood_freeflow is in this program: see gen/carried.blood.
+    let about = about(carried())
+    // First the standard commands: none of them makes a file.
+    if command_line.standard(about, args) is .Some(code) { return code }
+    if args[0] != "--server" || args.len() == 2 || args.len() > 3 { return command_line.wrong_command(NAME) }
+    keep_little()
+    provide { std.sys.Signals.Live } { if args.len() == 3 { serve_as(args[1], args[2], about) } else { serve_as(NAME, usual_file(), about) } }
+}

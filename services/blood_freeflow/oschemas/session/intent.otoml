@@ -1,0 +1,157 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "blood_freeflow"
+domain  = "session"
+summary = "A journey through a space: begin and follow a session, go back and forward in it, and change what it shows by adding, setting, replacing or removing a component."
+source_hash = "sha256:9d9bcfbb7fa62b2633848d9c365bf6078049e191ee491d7c33dd177eb6ee63a7"
+
+purposes = [
+  "Open the space Garden and show me its start",
+  "Go on with the session of this morning",
+  "Show the planner in my view",
+  "Put the list of processes on the left half of the screen",
+  "Close the calendar on my screen",
+  "Show node 2 where node 1 is now",
+  "Go one step back",
+  "Go forward again",
+  "Return to the third step of this session",
+  "Use rows as the layout of this view",
+  "Make what I see now the start of the space",
+  "Delete this session",
+  "What was done in this session, and by whom",
+  "Open the planner on its board page in this view",
+  "Follow what changes in a session",
+]
+
+[[method]]
+name    = "session_begin"
+summary = "Begin a new session in a space, with its start or with a view that is given"
+purposes = [
+  "Open the space Garden",
+  "Begin a new session in my work space",
+  "Start again from the start of this space",
+  "Open this space with the planner in it",
+  "Enter a space and see what is there",
+]
+
+[[method]]
+name    = "session_mine"
+summary = "The sessions of the caller in a space, the last one first"
+purposes = [
+  "Which sessions did I have in this space",
+  "Find the session of yesterday",
+  "Go on where I was last time in this space",
+  "List my journeys in the space with what was done last",
+  "How many steps did my last session have",
+]
+
+[[method]]
+name    = "session_read"
+summary = "A session with all its steps and views"
+purposes = [
+  "What do I see in this session now",
+  "Which components are in my view",
+  "What was done in this session, step by step",
+  "Read the view with the ids of its components",
+  "Who did the last step in this session",
+]
+
+[[method]]
+name    = "session_act"
+summary = "Do something in a component of the view, as a press or a typed text of the window"
+purposes = [
+  "Send the press on a button in the window to the session",
+  "Pass on what was typed in a field of a component",
+  "Tell the session that a row was chosen in the window",
+  "Report how large the window is",
+  "Hand over a deed of the window to the engine that runs the view",
+]
+
+[[method]]
+name    = "session_go"
+summary = "Show another step of the session: back, forward or one that is named"
+purposes = [
+  "Go back",
+  "Go one step forward",
+  "Take me back to what I saw before",
+  "Undo the last change of my view",
+  "Show the view of step 3 again",
+]
+
+[[method]]
+name    = "session_keep"
+summary = "Make the view of now the start of the space"
+purposes = [
+  "Keep this view as the start of the space",
+  "From now on this space should open like this",
+  "Save how my space looks",
+  "Remember this arrangement for the next time",
+  "Set the current view as the default of the space",
+]
+
+[[method]]
+name    = "session_drop"
+summary = "Delete a session with its steps"
+purposes = [
+  "Delete this session",
+  "Throw away the session of last week",
+  "Remove a journey that I do not need any more",
+  "End this session for all windows and forget it",
+  "Clean up my old sessions in this space",
+]
+
+[[method]]
+name    = "view_set"
+summary = "Change the state, page, place or form of a component, or the layout itself"
+purposes = [
+  "Move the planner to the right half of the view",
+  "Make the process list larger",
+  "Show the planner as a card",
+  "Show only the failed jobs in the component on screen",
+  "Change the layout of the view to rows",
+]
+
+[[method]]
+name    = "view_add"
+summary = "Put another component in the view"
+purposes = [
+  "Show the planner beside what is there",
+  "Add the process list to my view",
+  "Open the calendar too",
+  "Put a list of vaults in the sidebar",
+  "I also want to see the terminal here",
+]
+
+[[method]]
+name    = "view_replace"
+summary = "Put another component in the place of one that is in the view"
+purposes = [
+  "Show the planner instead of the process list",
+  "Swap the calendar on screen for the to-do list",
+  "Put the terminal where the clock is",
+  "Exchange this component for another one in the same place",
+  "Replace what stands on the left with the vaults",
+]
+
+[[method]]
+name    = "view_remove"
+summary = "Take a component out of the view"
+purposes = [
+  "Close the planner",
+  "Take the clock out of my view",
+  "Remove the process list from the screen",
+  "I do not need the calendar here any more",
+  "Hide everything but the planner",
+]
+
+[[method]]
+name    = "session_watch"
+summary = "Follow a session live: the whole picture first, and then each change"
+purposes = [
+  "Follow this session live",
+  "Show me in another window what happens in the session",
+  "Watch the view while someone else works in it",
+  "Subscribe to the changes of a session",
+  "Keep the window up to date with the session",
+]

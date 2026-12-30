@@ -70,5 +70,5 @@ service SessionService {
   view_replace(req: ViewReplaceReq)       -> str  # put another component where one stands; the id of the new one
   view_remove(req: ViewRemoveReq)         -> str  # take a component away; the id of the step
 
-  session_watch(sid: str) -> str @sse(endpoint = "/api/session/events", emits = ["view.whole", "view.change", "session.moved", "session.over"], filter = "sid", done = "session.over") @readonly # first the whole picture, then each change
+  session_watch(sid: str) -> str @sse(endpoint = "/api/session/events", emits = ["view.whole", "view.change", "session.moved", "session.over", "window.do"], filter = "sid", done = "session.over") @readonly # first the whole picture, then each change
 }

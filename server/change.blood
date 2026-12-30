@@ -1,0 +1,64 @@
+/// The changes that a component, the agent or a window can make to a view, and what the step of each is called.
+namespace freeflow
+
+pub enum Change {
+    /// `what`: another page or component in its place, which keeps what stands in it.
+    Set { id: str, what: Option<str>, place: Option<str>, form: Option<str>, state: Option<str> }
+    Add { into: str, c: freeflow.space.Component }
+    Replace { id: str, by: freeflow.space.Component }
+    Remove { id: str }
+}
+
+/// What came of a change: the component it was about, and the step in a few words.
+pub struct Changed { pub id: str, pub words: str }
+
+/// The components that a change brings in: what they are.
+pub fn brings(c: Change) -> Vec<str> { match c { .Set { what, .. } => if what is .Some(w) { [w.clone()] } else { [] }, .Add { c: x, .. } => whats_of(x), .Replace { by, .. } => whats_of(by), .Remove { .. } => [] } }
+
+priv fn title_in(got: Map<str, Got>, what: str) -> str {
+    if got.get_view(what) is .Some(g) && g.title != "" { return g.title.clone() }
+    if parts_of(what) is .Some((_, happ)) { happ } else { what.clone() }
+}
+
+/// Does `c` to the view, or refuses it and leaves the view as it was. `got`: what is known of the components in it.
+pub fn apply(mut v: freeflow.space.Component, c: Change, services: Vec<str>, got: Map<str, Got>) -> Changed fails { rpcbin.Fault } {
+    for w in brings(c) {
+        let .Some((service, _)) = parts_of(w) else { fail store.refused("`$w` is no component: write <service>/<happ>") }
+        if !may_reach(services, service) { fail denied("$service is not one of the services of this space. Add it to the space first") }
+        if got.get_view(w) is .Some(g) && g.why != "" { fail store.refused(g.why) }
+    }
+    let new = v.clone()
+    let out = match c {
+        .Set { id, what, place, form, state } => {
+            let .Some(old) = find_in(new, id) else { fail missing("There is no component `$id` in this view") }
+            let to = what ?? old.r#is.clone()
+            let layout = got.get_view(to) is .Some(g) && g.layout
+            if to != old.r#is && old.inside.len() > 0 && !layout { fail store.refused("${title_in(got, to)} is no layout, and other components stand in `$id`") }
+            let _ = edit(mut new, id, { mut x =>
+                // Another component begins anew.
+                if to != x.r#is { x.r#is = to.clone(); x.state = "" }
+                if place is .Some(p) { x.place = p.clone() }
+                if form is .Some(f) { x.form = f.clone() }
+                if state is .Some(s) { x.state = s.clone() }
+            })
+            check_view(new)?
+            let name = title_in(got, to)
+            Changed { id: id.clone(), words: if to != old.r#is { if layout { "Layout: $name" } else { "Opened $name" } } else if place is .Some(_) || form is .Some(_) { "Moved $name" } else { "Changed $name" } }
+        }
+        .Add { into, c: x } => {
+            let id = add_to(mut new, into, x, { w => got.get_view(w) is .Some(g) && g.layout })?
+            Changed { id, words: "Added ${title_in(got, x.r#is)}" }
+        }
+        .Replace { id, by } => {
+            let id = replace_in(mut new, id, by)?
+            Changed { id, words: "Opened ${title_in(got, by.r#is)}" }
+        }
+        .Remove { id } => {
+            let name = if find_in(new, id) is .Some(old) { title_in(got, old.r#is) } else { "" }
+            take_from(mut new, id)?
+            Changed { id: id.clone(), words: "Closed $name" }
+        }
+    }
+    v = new
+    out
+}

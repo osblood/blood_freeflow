@@ -1,0 +1,91 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "blood_freeflow"
+domain  = "space"
+summary = "The spaces of a person on this Hero: make, find, change and delete them, and see which components a space can show."
+source_hash = "sha256:e0a7565cd764130f4b456835f1182fd35ecbff610ed94887fbbbd68c6d7c767e"
+
+purposes = [
+  "Make a new space for my family",
+  "Which spaces can I open here",
+  "Rename the space Work to Office",
+  "Give my space another color and icon",
+  "Let this space use the planner and the process manager",
+  "Take a service away from a space",
+  "Delete a space that I no longer use",
+  "What can I put in this space",
+  "Which components does this space have",
+  "Which services of this Hero have something to show",
+  "How do I make a space for a project",
+  "The component I want is not in the list of the space",
+  "Which layouts can I choose from",
+  "Change what a space says about itself",
+  "Who may read or change this space",
+]
+
+[[method]]
+name    = "space_mine"
+summary = "The spaces that the caller may read"
+purposes = [
+  "List my spaces",
+  "Which spaces do I have on this Hero",
+  "Find the space with the name Garden",
+  "Show all spaces that I can open",
+  "In which spaces am I an admin",
+]
+
+[[method]]
+name    = "space_make"
+summary = "Make a space with a name, services and a look; the caller is its first admin"
+purposes = [
+  "Create a new space called Garden",
+  "Make a space for my work with the planner in it",
+  "I want a separate space for the holiday",
+  "Set up a space that uses the process manager",
+  "Start a new empty space",
+]
+
+[[method]]
+name    = "space_change"
+summary = "Change the name, the description, the services or the look of a space"
+purposes = [
+  "Rename my space",
+  "Add the planner to the services of this space",
+  "Take the process manager out of the services of this space",
+  "Give the space a blue color and a house as icon",
+  "Change the description of the space",
+]
+
+[[method]]
+name    = "space_drop"
+summary = "Delete a space with all its sessions"
+purposes = [
+  "Delete the space Holiday",
+  "Remove a space that nobody uses any more",
+  "Throw away this space and everything that was done in it",
+  "Clean up my old test space",
+  "Get rid of a space for good",
+]
+
+[[method]]
+name    = "space_offers"
+summary = "The components that can be put in the view of a space, and the layouts"
+purposes = [
+  "What can I add to this space",
+  "Which components does the space have for a view",
+  "Is there a component for the planner in this space",
+  "Which layouts can this space use",
+  "Does the process list have a small form for a card",
+]
+
+[[method]]
+name    = "space_services"
+summary = "The services of this Hero that a space can choose"
+purposes = [
+  "Which services can I give to a space",
+  "Which running services have components",
+  "Can a space on this Hero use the planner",
+  "What does this Hero have to build a space from",
+  "List the names of services a space may choose",
+]

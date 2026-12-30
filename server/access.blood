@@ -1,0 +1,62 @@
+/// Who may do what.
+///
+/// The service calls the other services as this Hero itself. So whoever uses it could do through it what they may not
+/// do themselves. In this step it is therefore only for this Hero itself and its admins, who may do all anyway.
+/// Within that, a space is only seen by who stands in its access, and a session only by its members.
+namespace freeflow
+
+/// This Hero itself, as it stands in an access list.
+pub const BOX: str = "box"
+
+pub fn denied(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 4, code: -32054, text: text.clone() } }
+
+/// Every call comes by here first, before it is known what it asks.
+pub fn may_use(who: rpcbin.SessionInfo) fails { rpcbin.Fault } {
+    if who.anonymous || (!who.box && !who.admin) { fail denied("Freeflow is only for the admins of this Hero for now") }
+}
+
+/// The name of the caller in access lists, members and steps: their user_key, `box`, or the key of their router.
+pub fn name_of(who: rpcbin.SessionInfo) -> str {
+    if who.user_key is .Some(k) && k != "" { return k.lower() }
+    if who.box { return BOX }
+    (who.router_key ?? "").lower()
+}
+
+pub fn right_of(word: str) -> freeflow.space.Right { match word { "admin" => .Admin, "write" => .Write, _ => .Read } }
+pub fn word_of(r: freeflow.space.Right) -> str { match r { .Admin => "admin", .Write => "write", .Read => "read" } }
+priv fn height(r: freeflow.space.Right) -> u64 { match r { .Read => 1, .Write => 2, .Admin => 3 } }
+
+/// The highest right that `name` has. A name that is empty has none.
+pub fn right_in(access: Vec<KeptAccess>, name: str) -> Option<freeflow.space.Right> {
+    let best: Option<freeflow.space.Right> = .None
+    if name == "" { return .None }
+    for a in access {
+        if a.who.lower() != name { continue }
+        let r = right_of(a.right)
+        if best is .Some(b) && height(b) >= height(r) { continue }
+        best = .Some(r)
+    }
+    best
+}
+
+/// The space, when `name` may do this with it. Who may not read it hears the same as when it is not there.
+pub fn space_for(sid: str, name: str, need: freeflow.space.Right) -> KeptSpace needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let none = "There is no space `$sid` for you on this Hero"
+    if rpcbin.number_of(sid) is .None { fail missing(none) }
+    let .Some(k) = store.find<KeptSpace>(sid)? else { fail missing(none) }
+    let .Some(r) = right_in(k.access, name) else { fail missing(none) }
+    if height(r) < height(need) { fail denied("This needs the right “${word_of(need)}” in the space “${k.name}”, and you have “${word_of(r)}”") }
+    k
+}
+
+/// The session, when `name` is a member of it, and may still read its space.
+pub fn session_for(sid: str, name: str) -> KeptSession needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let none = "There is no session `$sid` for you on this Hero"
+    if rpcbin.number_of(sid) is .None { fail missing(none) }
+    let .Some(k) = store.find<KeptSession>(sid)? else { fail missing(none) }
+    if name == "" || !k.members.contains(name) { fail missing(none) }
+    let _ = space_for(k.space_sid, name, .Read)?
+    k
+}
+
+pub fn missing(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32002, text: text.clone() } }

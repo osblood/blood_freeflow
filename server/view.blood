@@ -1,0 +1,149 @@
+/// A view: a tree of components. All that changes one is here, and knows nothing of what runs.
+namespace freeflow
+
+/// What a layout of our own is called, before its name.
+pub const NAME: str = "blood_freeflow"
+/// The layout that is there when nobody chose one.
+pub const FIRST_LAYOUT: str = "blood_freeflow/free"
+pub const TOP: str = "top"
+/// More than anybody looks at, and few enough to run.
+priv const MOST: u64 = 60
+priv const DEEPEST: u64 = 8
+
+pub fn empty_view() -> freeflow.space.Component { freeflow.space.Component { id: TOP, r#is: FIRST_LAYOUT } }
+
+/// `hero_proc/proc` as the service and the happ.
+pub fn parts_of(what: str) -> Option<(str, str)> {
+    let parts = what.split("/")
+    if parts.len() != 2 { return .None }
+    for p in parts {
+        if p == "" || p.len() > 80 { return .None }
+        for b in std.bytes.of_str(p) { if !(b == '_' || b == '-' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) { return .None } }
+    }
+    .Some((parts[0].clone(), parts[1].clone()))
+}
+
+/// Every component with its depth and the id of what it stands in, from the top down.
+pub fn walk(v: freeflow.space.Component, up: str, depth: u64, tell: |freeflow.space.Component, str, u64| -> ()) {
+    tell(v, up, depth)
+    for c in v.inside { walk(c, v.id, depth + 1, tell) }
+}
+
+pub fn ids_of(v: freeflow.space.Component) -> Vec<str> {
+    let out: Vec<str> = []
+    walk(v, "", 0, { c, _, _ => out.push(c.id.clone()) })
+    out
+}
+
+pub fn find_in(v: freeflow.space.Component, id: str) -> Option<freeflow.space.Component> {
+    if v.id == id { return .Some(v.clone()) }
+    for c in v.inside { if find_in(c, id) is .Some(x) { return .Some(x) } }
+    .None
+}
+
+/// Does something to the component `id`. False: it is not there.
+pub fn edit(mut v: freeflow.space.Component, id: str, change: |mut freeflow.space.Component| -> ()) -> bool {
+    if v.id == id { change(mut v); return true }
+    for i in 0..v.inside.len() { if edit(mut v.inside[i], id, change) { return true } }
+    false
+}
+
+/// `proc`, or `proc_2` when that is taken. It never has a sign that an element or a flow would trip over.
+priv fn fresh_id(taken: Vec<str>, what: str) -> str {
+    let base = if parts_of(what) is .Some((_, happ)) { happ } else { "component" }
+    if !taken.contains(base) { return base }
+    let n: u64 = 2
+    while taken.contains("${base}_$n") { n += 1 }
+    "${base}_$n"
+}
+
+/// Gives a name to each component that has none, or one that is taken already.
+priv fn name_all(mut c: freeflow.space.Component, mut taken: Vec<str>) {
+    if c.id == "" || taken.contains(c.id) { c.id = fresh_id(taken, c.r#is) }
+    taken.push(c.id.clone())
+    for i in 0..c.inside.len() { name_all(mut c.inside[i], mut taken) }
+}
+
+/// Whether this can be a view: each component has a name of its own, says what it is, and there are not too many.
+pub fn check_view(v: freeflow.space.Component) fails { rpcbin.Fault } {
+    let seen: Vec<str> = []
+    let wrong = ""
+    walk(v, "", 0, { c, _, depth =>
+        if wrong != "" { return }
+        if c.id == "" { wrong = "a component has no id" }
+        else if c.id.len() > 100 { wrong = "the id of a component is too long" }
+        else if seen.contains(c.id) { wrong = "two components have the id `${c.id}`" }
+        else if parts_of(c.r#is) is .None { wrong = "`${c.r#is}` is no component: write <service>/<happ>" }
+        else if depth >= DEEPEST { wrong = "components stand in each other more than $DEEPEST deep" }
+        else if c.state.len() > 1000000 { wrong = "the state of `${c.id}` is too large" }
+        else if c.state != "" && (try std.json.Value.parse(c.state)) is .Err(_) { wrong = "the state of `${c.id}` is no JSON" }
+        seen.push(c.id.clone())
+    })
+    if wrong == "" && seen.len() > MOST { wrong = "a view has at most $MOST components" }
+    if wrong != "" { fail store.refused(wrong) }
+}
+
+/// A view from outside, such as that of a link: named and checked.
+pub fn tidy_view(v: freeflow.space.Component) -> freeflow.space.Component fails { rpcbin.Fault } {
+    let out = v.clone()
+    let taken: Vec<str> = []
+    name_all(mut out, mut taken)
+    check_view(out)?
+    out
+}
+
+/// Puts `c` in the layout `into`, "" for the top one, and gives its id. `is_layout`: what of the view can hold others.
+/// A top that holds nothing goes into a new layout, beside what is added.
+pub fn add_to(mut v: freeflow.space.Component, into: str, c: freeflow.space.Component, is_layout: |str| -> bool) -> str fails { rpcbin.Fault } {
+    let new = c.clone()
+    let taken = ids_of(v)
+    if (into == "" || into == v.id) && !is_layout(v.r#is) {
+        let below = std.mem.replace(mut v, empty_view())
+        while taken.contains(v.id) { v.id = "${v.id}_" }
+        taken.push(v.id.clone())
+        v.inside.push(move below)
+    }
+    let at = if into == "" || !taken.contains(into) { v.id.clone() } else { into.clone() }
+    if into != "" && !taken.contains(into) { fail missing("There is no component `$into` in this view") }
+    if find_in(v, at) is .Some(l) && !is_layout(l.r#is) { fail store.refused("`$at` is no layout: nothing can stand in it") }
+    name_all(mut new, mut taken)
+    let id = new.id.clone()
+    let _ = edit(mut v, at, { mut l => l.inside.push(new.clone()) })
+    check_view(v)?
+    id
+}
+
+/// Takes the component `id` out, with what stands in it. The top one leaves an empty view.
+pub fn take_from(mut v: freeflow.space.Component, id: str) fails { rpcbin.Fault } {
+    if v.id == id { v = empty_view(); return }
+    if !take_in(mut v, id) { fail missing("There is no component `$id` in this view") }
+}
+
+priv fn take_in(mut v: freeflow.space.Component, id: str) -> bool {
+    let n = v.inside.len()
+    v.inside = [c.clone() for c in v.inside if c.id != id]
+    if v.inside.len() < n { return true }
+    for i in 0..n { if take_in(mut v.inside[i], id) { return true } }
+    false
+}
+
+/// Puts `by` where `id` stands, at the same place unless it has one of its own. Gives the id of the new one.
+pub fn replace_in(mut v: freeflow.space.Component, id: str, by: freeflow.space.Component) -> str fails { rpcbin.Fault } {
+    let .Some(old) = find_in(v, id) else { fail missing("There is no component `$id` in this view") }
+    let gone = ids_of(old)
+    let taken = [x.clone() for x in ids_of(v) if !gone.contains(x)]
+    let new = by.clone()
+    if new.place == "" { new.place = old.place.clone() }
+    name_all(mut new, mut taken)
+    let name = new.id.clone()
+    let _ = edit(mut v, id, { mut c => c = new.clone() })
+    check_view(v)?
+    name
+}
+
+/// Whether two views show the same: all of it but the ids.
+pub fn same_view(a: freeflow.space.Component, b: freeflow.space.Component) -> bool {
+    if a.r#is != b.r#is || a.place != b.place || a.form != b.form || a.state != b.state || a.inside.len() != b.inside.len() { return false }
+    for i in 0..a.inside.len() { if !same_view(a.inside[i], b.inside[i]) { return false } }
+    true
+}

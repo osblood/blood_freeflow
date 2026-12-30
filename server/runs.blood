@@ -1,0 +1,454 @@
+/// All sessions that run, and what works for them: the tasks that call services and follow streams, and the one that
+/// keeps time. One lock is on all of it. Who has it never waits for another service, and only then for SQLite.
+namespace freeflow
+
+pub struct AllRuns {
+    pub runs: Map<str, Run> = Map.new()
+    /// How a component begins, by what it is and the hash of its program.
+    pub first: Map<str, str> = Map.new()
+    pub born: u64 = 0
+    pub watches: u64 = 0
+}
+
+/// Something to do outside the lock.
+pub enum Job {
+    Call { sid: str, born: u64, who: rpcbin.SessionInfo, id: u64, service: str, domain: str, method: str, params: str }
+    Launch { sid: str, who: rpcbin.SessionInfo, address: str }
+    /// Whether who follows this topic may still do so.
+    Check { sid: str, topic: str, session: Vec<u8> }
+}
+
+pub struct Stream { pub sid: str, pub born: u64, pub id: u64, pub service: str, pub domain: str, pub args: str }
+
+pub enum News { Heard { sid: str, born: u64, what: Heard }
+    /// Something that a component asked cannot be done: a notice says why.
+    Refused { sid: str, text: str }
+    /// Who follows this topic may not use Freeflow any more.
+    Shut { sid: str, topic: str }
+    Look }
+
+/// A session that nobody looks at stays this long, in milliseconds.
+priv const IDLE_MS: i64 = 60000
+/// A window that asked for the stream and does not take it.
+priv const LATE_MS: i64 = 15000
+/// How often a component that cannot be shown is tried again.
+priv const RETRY_MS: i64 = 5000
+/// How often hero_router is asked again who is behind a stream: rights can be taken away while it is open.
+priv const CHECK_MS: i64 = 30000
+/// A call to a service may take this long.
+priv const CALL_MS: i64 = 120000
+/// How many calls and how many streams run at the same time, for all sessions together.
+pub const CALLERS: u64 = 16
+pub const FOLLOWERS: u64 = 48
+
+/// What the methods do with sessions that run.
+pub service Runs {
+    fn act(sid: str, who: rpcbin.SessionInfo, deed: str) fails { rpcbin.Fault }
+    /// Gives the component it was about, and the step.
+    fn change(sid: str, who: rpcbin.SessionInfo, c: Change) -> (str, u64) fails { rpcbin.Fault }
+    fn go(sid: str, who: rpcbin.SessionInfo, to: str) -> u64 fails { rpcbin.Fault }
+    /// The view as it is now, with what was typed.
+    fn looks(sid: str) -> freeflow.space.Component fails { rpcbin.Fault }
+    /// The topic for one more window.
+    fn watch(sid: str, who: rpcbin.SessionInfo) -> str fails { rpcbin.Fault }
+    /// Ends a session for all windows.
+    fn stop(sid: str, why: str)
+    /// The space got another start or other services.
+    fn space_changed(space: KeptSpace)
+}
+
+pub layer Runs.On(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, news: std.sync.Channel<News>, live: std.sync.Mutex<Set<str>>): Runs
+    needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Live, Happs }
+{
+    fn act(sid: str, who: rpcbin.SessionInfo, deed: str) fails { rpcbin.Fault } {
+        let d = happ.Deed.decode(deed) catch { std.Malformed { .. } => fail store.refused("deed: this is not what a window sends") }
+        start(all, jobs, follows, live, sid, who)?
+        let now = millis()
+        let out = all.with({ mut a =>
+            let .Some(r) = a.runs.remove(sid) else { return Result.Err(closed()) }
+            let done = try deed_in(mut r, mut a.first, who, d, now)
+            a.runs.insert(sid.clone(), move r)
+            done
+        })?
+        send_out(jobs, follows, live, out)
+    }
+    fn change(sid: str, who: rpcbin.SessionInfo, c: Change) -> (str, u64) fails { rpcbin.Fault } {
+        let running = runs_now(all, sid)
+        let services = store.get<KeptSpace>(store.get<KeptSession>(sid)?.space_sid)?.services.clone()
+        let seen = looks_now(all, sid)?
+        let whats = whats_of(seen)
+        for w in brings(c) { whats.push(w.clone()) }
+        whats.push(FIRST_LAYOUT.clone())
+        let got = fetch(whats)
+        if !running {
+            let done = apply(mut seen, c, services, got)?
+            return (done.id.clone(), write_step(sid, name_of(who), done.id, done.words, view_text(seen))?)
+        }
+        let now = millis()
+        let (id, nr, out) = all.with({ mut a =>
+            let .Some(r) = a.runs.remove(sid) else { return Result.Err(closed()) }
+            let done = try change_in(mut r, mut a.first, who, c, got, now)
+            a.runs.insert(sid.clone(), move r)
+            done
+        })?
+        send_out(jobs, follows, live, out)
+        (id, nr)
+    }
+    fn go(sid: str, who: rpcbin.SessionInfo, to: str) -> u64 fails { rpcbin.Fault } {
+        let k = store.get<KeptSession>(sid)?
+        let steps = steps_of(sid)?
+        let ways = [(s.nr, s.after) for s in steps]
+        let nr = match to { "back" => back_of(ways, k.now), "forward" => forward_of(ways, k.now), _ => std.text.parse_u64(to) ?? 0 }
+        if nr == 0 && (to == "back" || to == "forward") { return k.now }
+        let want: Option<freeflow.space.Component> = .None
+        for s in steps { if s.nr == nr { want = .Some(view_of(s.looks)) } }
+        let .Some(v) = want else { fail missing("There is no step `$to` in this session") }
+        let got = fetch(whats_of(v))
+        write_now(sid, nr)?
+        if !runs_now(all, sid) { return nr }
+        let now = millis()
+        let out = all.with({ mut a =>
+            let .Some(r) = a.runs.remove(sid) else { return Result.Err(closed()) }
+            r.used_at = now
+            r.who = who.clone()
+            r.doing = .None
+            r.now = nr
+            arrange(mut r, v, got, now)
+            let out = draw(mut r, mut a.first)
+            tell_moved(mut r)
+            a.runs.insert(sid.clone(), move r)
+            .Ok(out)
+        })?
+        send_out(jobs, follows, live, out)
+        nr
+    }
+    fn looks(sid: str) -> freeflow.space.Component fails { rpcbin.Fault } { looks_now(all, sid)? }
+    fn watch(sid: str, who: rpcbin.SessionInfo) -> str fails { rpcbin.Fault } {
+        start(all, jobs, follows, live, sid, who)?
+        let now = millis()
+        let topic = all.with { mut a =>
+            a.watches += 1
+            let topic = "session/$sid/${a.watches}"
+            if a.runs.remove(sid) is .Some(x) {
+                let r = x
+                r.used_at = now
+                r.who = who.clone()
+                r.watchers.push(Watcher { topic: topic.clone(), name: name_of(who), session: who.rpc_session.bytes.clone(), since: now })
+                a.runs.insert(sid.clone(), move r)
+            }
+            topic
+        }
+        let _ = news.send(.Look)
+        topic
+    }
+    fn stop(sid: str, why: str) {
+        let gone = all.with { mut a => a.runs.remove(sid) }
+        if gone is .Some(r) { put_down(r, live, why) }
+    }
+    fn space_changed(space: KeptSpace) {
+        let sid = space.sid ?? ""
+        let now = millis()
+        let start = view_of(space.start)
+        all.with { mut a =>
+            a.runs.for_each_mut({ _, mut r =>
+                if r.space != sid { return }
+                r.start = start.clone()
+                if r.services != space.services { reach_changed(mut r, space.services, now) }
+                tell_moved(mut r)
+            })
+        }
+        let _ = news.send(.Look)
+    }
+}
+
+pub fn millis() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+priv fn runs_now(all: std.sync.Mutex<AllRuns>, sid: str) -> bool { all.with { mut a => a.runs.contains(sid) } }
+
+priv fn closed() -> rpcbin.Fault { missing("This session was closed. Open it again") }
+
+/// Something that a person did in a window.
+priv fn deed_in(mut r: Run, mut first: Map<str, str>, who: rpcbin.SessionInfo, d: happ.Deed, now: i64) -> Vec<Send> needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Live } fails { rpcbin.Fault } {
+    r.who = who.clone()
+    r.used_at = now
+    let before = r.looks.clone()
+    let words = r.stage.words(d)
+    let part = r.stage.deed(d) ?? ""
+    if d.is_step() { r.doing = .Some(doing_of(name_of(who), part, words, now)) }
+    let out = draw(mut r, mut first)
+    follow_up(mut r, before)?
+    tell_moved(mut r)
+    out
+}
+
+/// A change of the view that somebody asked for.
+priv fn change_in(mut r: Run, mut first: Map<str, str>, who: rpcbin.SessionInfo, c: Change, got: Map<str, Got>, now: i64) -> (str, u64, Vec<Send>) needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Live } fails { rpcbin.Fault } {
+    r.used_at = now
+    let to = r.looks.clone()
+    let done = apply(mut to, c, r.services, got)?
+    arrange(mut r, to, got, now)
+    let out = draw(mut r, mut first)
+    let nr = add_step(mut r, name_of(who), done.id, done.words)?
+    // The press that asked for this is this step.
+    r.doing = .None
+    tell_moved(mut r)
+    (done.id.clone(), nr, out)
+}
+
+/// The view as it is now: of the session that runs, or of the step that is shown.
+priv fn looks_now(all: std.sync.Mutex<AllRuns>, sid: str) -> freeflow.space.Component needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let now: Option<freeflow.space.Component> = all.with { mut a => if a.runs.get_view(sid) is .Some(r) { .Some(r.looks.clone()) } else { .None } }
+    if now is .Some(v) { return v }
+    let k = store.get<KeptSession>(sid)?
+    for s in steps_of(sid)? { if s.nr == k.now { return view_of(s.looks) } }
+    empty_view()
+}
+
+/// Lets a session run, from the step that it shows. One that runs already goes on.
+priv fn start(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, live: std.sync.Mutex<Set<str>>, sid: str, who: rpcbin.SessionInfo)
+    needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Live, Happs } fails { rpcbin.Fault }
+{
+    if runs_now(all, sid) { return }
+    let k = store.get<KeptSession>(sid)?
+    let space = store.get<KeptSpace>(k.space_sid)?
+    let steps = steps_of(sid)?
+    let looks = empty_view()
+    for s in steps { if s.nr == k.now { looks = view_of(s.looks) } }
+    let ways = [(s.nr, s.after) for s in steps]
+    let got = fetch(whats_of(looks))
+    let now = millis()
+    let out = all.with { mut a =>
+        // Another window was first.
+        if a.runs.contains(sid) { return [] }
+        a.born += 1
+        let r = new_run(sid, a.born, space, k, looks, ways, who, now)
+        arrange(mut r, looks, got, now)
+        let out = draw(mut r, mut a.first)
+        r.said = moved_json(r)
+        a.runs.insert(sid.clone(), move r)
+        out
+    }
+    send_out(jobs, follows, live, out)
+}
+
+/// One thing to do, with the session it is for.
+pub enum Send { Call { job: Job }, Follow { s: Stream }, Leave { key: str } }
+
+/// Tells the windows what changed. Gives what the components asked meanwhile.
+priv fn draw(mut r: Run, mut first: Map<str, str>) -> Vec<Send> needs { rpcbin.Live } {
+    let out: Vec<Send> = []
+    // Drawing it can make a component ask something, and a refusal is there at once.
+    for _ in 0..4 {
+        for o in settle(mut r) {
+            match o {
+                .Call { id, service, domain, method, params } => out.push(.Call { job: .Call { sid: r.sid.clone(), born: r.born, who: r.who.clone(), id, service: service.clone(), domain: domain.clone(), method: method.clone(), params: params.clone() } })
+                .Follow { id, service, domain, args } => out.push(.Follow { s: Stream { sid: r.sid.clone(), born: r.born, id, service: service.clone(), domain: domain.clone(), args: args.clone() } })
+                .Leave { id } => out.push(.Leave { key: "${r.born}.$id" })
+                .Window { json } => { let me = name_of(r.who); for w in r.watchers { if w.followed && w.name == me { rpcbin.Live.publish(w.topic, "window.do", json) } } }
+                .Launch { address, .. } => out.push(.Call { job: .Launch { sid: r.sid.clone(), who: r.who.clone(), address: address.clone() } })
+            }
+        }
+        let p = r.stage.picture()
+        let text = happ.change(r.picture, p)
+        if text != "" { for w in mut r.watchers { if w.followed { w.nr += 1; rpcbin.Live.publish(w.topic, "view.change", "{\"nr\":${w.nr},\"change\":${std.json.encode(text)}}") } } }
+        r.picture = p
+        if !r.stage.dirty() { break }
+    }
+    r.looks = look(mut r, mut first)
+    out
+}
+
+priv fn tell_moved(mut r: Run) needs { rpcbin.Live } {
+    let json = moved_json(r)
+    if json == r.said { return }
+    for w in r.watchers { if w.followed { rpcbin.Live.publish(w.topic, "session.moved", json) } }
+    r.said = json
+}
+
+priv fn add_step(mut r: Run, who: str, component: str, words: str) -> u64 needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let before = r.now
+    let nr = write_step(r.sid, who, component, words, view_text(r.looks))?
+    r.ways.push((nr, before))
+    r.now = nr
+    nr
+}
+
+/// The view is another one than `before`: when somebody did something, that is a step. What comes a moment later of
+/// the same deed belongs to that step. Anything else, such as what was typed, goes with the next one.
+priv fn follow_up(mut r: Run, before: freeflow.space.Component) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    if same_view(before, r.looks) { return }
+    make_step(mut r)?
+}
+
+priv fn make_step(mut r: Run) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let .Some(d) = r.doing else { return }
+    let d = d.clone()
+    if d.step == 0 {
+        d.step = add_step(mut r, d.who, d.component, d.words)?
+        r.doing = .Some(d)
+    } else if d.step == r.now { write_looks(r.sid, d.step, view_text(r.looks))? }
+}
+
+priv fn send_out(jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, live: std.sync.Mutex<Set<str>>, out: Vec<Send>) {
+    for o in out {
+        match o {
+            .Call { job } => { let _ = jobs.send(job.clone()) }
+            .Follow { s } => { live.with { mut l => let _ = l.insert("${s.born}.${s.id}") }; let _ = follows.send(s.clone()) }
+            .Leave { key } => { live.with { mut l => let _ = l.remove(key) } }
+        }
+    }
+}
+
+/// Lets go of a session: its streams end, and its windows hear why.
+priv fn put_down(r: Run, live: std.sync.Mutex<Set<str>>, why: str) needs { rpcbin.Live } {
+    let mine = "${r.born}."
+    live.with { mut l => for k in l.items() { if k.starts_with(mine) { let _ = l.remove(k) } } }
+    for w in r.watchers { rpcbin.Live.finish(w.topic, "session.over", "{\"why\":${std.json.encode(why)}}") }
+}
+
+/// Whether an answer says that it was done.
+priv fn went_well(body: Result<str, str>) -> bool {
+    match body { .Ok(text) => { let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return false }; v.get_view("error") is .None || v.get_view("error") is .Some(.Null) }, .Err(_) => false }
+}
+
+/// Makes the calls. Many of these run.
+pub fn work(router: str, people: rpcbin.Peer, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { std.sys.Net, std.tasks.Tasks, sql.Db, store.Place, std.sys.Clock, Runs, Happs } {
+    while (try jobs.recv()) is .Ok(j) {
+        match j {
+            .Call { sid, born, who, id, service, domain, method, params } => {
+                let body: Result<str, str> = if service == NAME { call_here(sid, who, domain, method, params) } else {
+                    try { with_timeout(std.time.millis(CALL_MS)) { router_client.call(router, service, domain, method, params) } } catch { std.tasks.Timeout => .Err("$service did not answer in time") }
+                }
+                let _ = news.send(.Heard { sid: sid.clone(), born, what: .Reply { id, body } })
+            }
+            .Check { sid, topic, session } => {
+                // No answer is no reason to stop: then nobody said that the right is gone.
+                let who = provide { rpcbin.Sessions.Remote(people) } { try rpcbin.Sessions.session_get(rpcbin.Bin { bytes: session.clone() }) }
+                if who is .Ok(w) && (try may_use(w)) is .Err(_) { let _ = news.send(.Shut { sid: sid.clone(), topic: topic.clone() }) }
+            }
+            .Launch { sid, who, address } => {
+                let no = launch(sid, who, address)
+                if no != "" { let _ = news.send(.Refused { sid: sid.clone(), text: no }) }
+            }
+        }
+    }
+}
+
+/// Another happ that a component opens, at an address in it: it comes into the view, when the space may have it.
+priv fn launch(sid: str, who: rpcbin.SessionInfo, address: str) -> str needs { Runs, Happs } {
+    let cut = std.text.find_byte_from(address, 0, { b => b == 47u8 || b == 63u8 }) ?? address.len()
+    let id: str = address[0..cut].clone()
+    let page: str = if cut < address.len() && address.byte(cut) == 47u8 { address[cut + 1..address.len()].clone() } else { address[cut..address.len()].clone() }
+    let all = match Happs.list() { .Ok(x) => x, .Err(why) => return why }
+    for x in all {
+        if x.happ.id != id && x.happ.name != id { continue }
+        return try { let _ = Runs.change(sid, who, .Add { into: "", c: freeflow.space.Component { id: "", r#is: "${x.service}/${x.happ.name}", state: page } })?; "" } catch { rpcbin.Fault { text, .. } => text }
+    }
+    "There is no component “$id” on this Hero"
+}
+
+/// Follows the streams. Many of these run; each has one stream at a time.
+pub fn listen(router: str, follows: std.sync.Channel<Stream>, news: std.sync.Channel<News>, live: std.sync.Mutex<Set<str>>) needs { std.sys.Net, std.sys.Poll } {
+    while (try follows.recv()) is .Ok(s) {
+        let key = "${s.born}.${s.id}"
+        if !live.with({ mut l => l.contains(key) }) { continue }
+        let id = s.id
+        router_client.follow(router, s.service, s.domain, s.args, { h =>
+            let what: Heard = match h { .Open => .Open { id }, .Event { name, data } => .Event { id, name: name.clone(), data: data.clone() }, .Over { why } => .Over { id, why: why.clone() } }
+            let _ = news.send(.Heard { sid: s.sid.clone(), born: s.born, what })
+        }, { => live.with { mut l => l.contains(key) } })
+        live.with { mut l => let _ = l.remove(key) }
+    }
+}
+
+/// Keeps time for all sessions: brings what was heard to them, greets new windows, and puts down what nobody looks at.
+pub fn keep(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, news: std.sync.Channel<News>, live: std.sync.Mutex<Set<str>>, bus: std.sync.Mutex<rpcbin.BusState>, stop: std.sync.Atomic<bool>)
+    needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio, rpcbin.Live, Happs }
+{
+    let checked = millis()
+    while !stop.load(.Acquire) {
+        // Quick while a window is awaited, slow when nothing runs.
+        let wait: u64 = all.with { mut a => let ms: u64 = 1000; a.runs.for_each({ _, r => if ms > 50 { ms = 50 }; for w in r.watchers { if !w.followed { ms = 4 } } }); ms }
+        let batch: Vec<News> = []
+        if news.recv_timeout(wait * 1000000) is .Ok(n) { batch.push(n); while news.try_recv() is .Ok(m) { batch.push(m) } }
+        let now = millis()
+        let out: Vec<Send> = []
+        let broken: Vec<(str, str)> = []
+        all.with { mut a =>
+            for sid in a.runs.keys() {
+                let .Some(r) = a.runs.remove(sid) else { continue }
+                turn(mut r, mut a.first, batch, bus, now, mut out) catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("session $sid: $text") }
+                for w in to_try(mut r, now, RETRY_MS) { broken.push((sid.clone(), w.clone())) }
+                if r.watchers.is_empty() && now - r.used_at > IDLE_MS { put_down(r, live, "") } else { a.runs.insert(sid.clone(), move r) }
+            }
+        }
+        send_out(jobs, follows, live, out)
+        if now - checked > CHECK_MS {
+            checked = now
+            all.with { mut a => a.runs.for_each({ sid, r => for w in r.watchers { let _ = jobs.send(.Check { sid: sid.clone(), topic: w.topic.clone(), session: w.session.clone() }) } }) }
+        }
+        if !broken.is_empty() { mend(all, jobs, follows, live, broken) }
+    }
+}
+
+/// One session, one time around.
+priv fn turn(mut r: Run, mut first: Map<str, str>, batch: Vec<News>, bus: std.sync.Mutex<rpcbin.BusState>, now: i64, mut out: Vec<Send>) needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Live } fails { rpcbin.Fault } {
+    let before = r.looks.clone()
+    let heard = false
+    let did = false
+    for n in batch {
+        if n is .Shut { sid, topic } && sid == r.sid {
+            rpcbin.Live.finish(topic, "session.over", "{\"why\":\"You may not use Freeflow on this Hero any more\"}")
+            r.watchers.retain { w => w.topic != topic }
+        }
+        if n is .Refused { sid, text } && sid == r.sid { r.stage.notify(text, "warning"); heard = true }
+        if n is .Heard { sid, born, what } && sid == r.sid && born == r.born {
+            heard = true
+            if what is .Reply { id, body } && answered(mut r, id, now) && went_well(body) { did = true }
+            take(mut r, what)
+        }
+    }
+    let ticked = r.stage.tick(now)
+    if heard || ticked || r.stage.dirty() {
+        for s in draw(mut r, mut first) { out.push(s.clone()) }
+        follow_up(mut r, before)?
+    }
+    // It changed something at a service, and not in the view: that is a step too.
+    if did && r.doing is .Some(d) && d.step == 0 { make_step(mut r)? }
+    over_and_done(mut r, now)
+    greet(mut r, bus, now)
+    tell_moved(mut r)
+}
+
+/// Gives the whole picture to windows that are there now, and forgets those that left.
+priv fn greet(mut r: Run, bus: std.sync.Mutex<rpcbin.BusState>, now: i64) needs { rpcbin.Live } {
+    let left: Vec<Watcher> = []
+    for w in r.watchers {
+        let is = rpcbin.is_followed(bus, w.topic)
+        if (!is && w.followed) || (!is && now - w.since > LATE_MS) { rpcbin.Live.finish(w.topic, "session.over", "{\"why\":\"\"}"); r.used_at = now; continue }
+        let x = w.clone()
+        if is && !w.followed {
+            x.followed = true
+            x.nr = 1
+            rpcbin.Live.publish(w.topic, "view.whole", "{\"nr\":1,\"picture\":${std.json.encode(r.picture.encode())}}")
+            rpcbin.Live.publish(w.topic, "session.moved", moved_json(r))
+        }
+        left.push(x)
+    }
+    r.watchers = left
+}
+
+/// Tries again to show what could not be shown, such as a component of a service that did not run.
+priv fn mend(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, live: std.sync.Mutex<Set<str>>, broken: Vec<(str, str)>) needs { std.sys.Clock, rpcbin.Live, Happs } {
+    let got = fetch([w.clone() for (_, w) in broken])
+    let now = millis()
+    let out: Vec<Send> = []
+    all.with { mut a =>
+        for (sid, _) in broken {
+            let .Some(r) = a.runs.remove(sid) else { continue }
+            if try_again(mut r, got, now) { for s in draw(mut r, mut a.first) { out.push(s.clone()) } }
+            a.runs.insert(sid.clone(), move r)
+        }
+    }
+    send_out(jobs, follows, live, out)
+}

@@ -1,0 +1,24 @@
+O:
+format = "hero.happ/1"
+name   = "sidebar"
+id     = "freeflow.sidebar"
+title  = "Sidebar"
+line   = "One component at the side, the rest beside it."
+stage  = "test"
+entry  = "views/main.hview"
+icon   = "panel_left"
+group  = "Layouts"
+core   = false
+layout = true
+
+[needs]
+services   = ["blood_freeflow"]
+rpc        = ["blood_freeflow.session.*"]
+streams    = []
+flows      = []
+store_mb   = 1
+mutating   = true
+
+[forms.page]
+width  = [320, 0]
+height = [240, 0]

@@ -1,0 +1,129 @@
+/// A session that runs, without a service and without a database: small components that ask, and what comes of it.
+namespace freeflow
+
+priv const LIST: str = "view main \"List\"\nstate page: string = \"all\" route\nstate find: string = \"\"\nquery rows = shop.stock.item_list(kind=page)\naction sell(id: string) = call shop.stock.item_sell(id=id)\n    on ok: reload rows\naction note = call blood_freeflow.session.view_set(req={sid=ui.session, component=ui.component, place=\"1\"})\nColumn\n    Text \"Goods\"\n    TextInput value<=>find placeholder=\"Find\"\n    Button \"Old ones\"\n        on click: set page = \"old\"\n    Button \"Sell\"\n        on click: sell(id=\"7\")\n    Button \"Up\"\n        on click: note()\n    for r in rows.?value.orValue([]) key r\n        Text r\n"
+priv const PLAIN: str = "view main \"Rows\"\nColumn\n    for c in ui.inside key c.id\n        Inside c.id width=\"fill\"\n"
+
+priv fn got_of() -> Map<str, Got> {
+    let out: Map<str, Got> = Map.new()
+    out.insert("shop/list", Got { hash: "h1", texts: [happ.Text { path: "happ.otoml", text: "O:\ntitle = \"Goods\"\n" }, happ.Text { path: "views/main.hview", text: LIST.clone() }], title: "Goods" })
+    out.insert("blood_freeflow/rows", Got { hash: "h2", texts: [happ.Text { path: "happ.otoml", text: "O:\ntitle = \"Rows\"\nlayout = true\n" }, happ.Text { path: "views/main.hview", text: PLAIN.clone() }], title: "Rows", layout: true })
+    out.insert("bank/safe", Got { hash: "h3", texts: [happ.Text { path: "views/main.hview", text: LIST.clone() }], title: "Safe" })
+    out
+}
+
+priv fn view_with(ids: Vec<str>) -> freeflow.space.Component { freeflow.space.Component { id: "top", r#is: "blood_freeflow/rows", inside: [freeflow.space.Component { id: i.clone(), r#is: "shop/list" } for i in ids] } }
+
+priv fn run_of(v: freeflow.space.Component) -> Run {
+    let who = rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, box: true, ends_at: rpcbin.Time { secs: 0 } }
+    let r = new_run("s1", 1, KeptSpace { sid: .Some("p1"), name: "test", services: ["shop"], start: view_text(v) }, KeptSession { space_sid: "p1", now: 1 }, v, [(1, 0)], who, 1798761600000)
+    arrange(mut r, v, got_of(), 1798761600000)
+    r
+}
+
+/// What was asked of services: `method params`, answered with `rows`.
+priv fn answer_all(mut r: Run, rows: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let _ = r.stage.picture()
+    for o in settle(mut r) { if o is .Call { id, method, params, .. } { out.push("$method $params"); take(mut r, .Reply { id, body: .Ok("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":$rows}") }) } }
+    let _ = r.stage.picture()
+    out
+}
+
+priv fn press_on(mut r: Run, text: str, nth: u64) -> str {
+    let p = r.stage.picture()
+    let left = nth
+    for i in 1..p.nodes.len() {
+        if p.text(i, "pos") != text || p.does(i, "@click") == 0 { continue }
+        if left > 0 { left -= 1; continue }
+        let d: happ.Deed = .Do { act: p.does(i, "@click"), given: [] }
+        let words = r.stage.words(d)
+        let part = r.stage.deed(d) ?? ""
+        if d.is_step() { r.doing = .Some(doing_of("me", part, words, 1798761600000)) }
+        return "$part: $words"
+    }
+    "nothing"
+}
+
+test "each component runs by itself, and the view has only what somebody chose" {
+    let r = run_of(view_with(["a", "b"]))
+    let first: Map<str, str> = Map.new()
+    assert answer_all(mut r, "[\"nail\"]").len() == 2
+    r.looks = look(mut r, mut first)
+    assert r.looks.inside[0].state == "" && r.looks.inside[1].state == ""
+    assert press_on(mut r, "Old ones", 1) == "b: Old ones"
+    assert answer_all(mut r, "[]") == ["item_list {\"kind\":\"old\"}"]
+    r.looks = look(mut r, mut first)
+    assert r.looks.inside[0].state == "" && r.looks.inside[1].state.contains("old")
+}
+
+test "back brings the state of a component back, and the others go on as they are" {
+    let v = view_with(["a", "b"])
+    let r = run_of(v)
+    let first: Map<str, str> = Map.new()
+    let _ = answer_all(mut r, "[\"nail\"]")
+    r.looks = look(mut r, mut first)
+    let _ = press_on(mut r, "Old ones", 0)
+    let _ = answer_all(mut r, "[]")
+    r.looks = look(mut r, mut first)
+    assert !same_view(r.looks, v)
+    arrange(mut r, v, got_of(), 1798761600000)
+    let _ = answer_all(mut r, "[\"nail\"]")
+    r.looks = look(mut r, mut first)
+    assert same_view(r.looks, v)
+}
+
+test "a call of an action belongs to what was done; one of a query does not" {
+    let r = run_of(view_with(["a"]))
+    let _ = answer_all(mut r, "[]")
+    assert press_on(mut r, "Sell", 0) == "a: Sell"
+    let _ = r.stage.picture()
+    let id: u64 = 0
+    for o in settle(mut r) { if o is .Call { id: x, method, .. } && method == "item_sell" { id = x } }
+    assert id > 0 && answered(mut r, id, 1798761600000)
+    assert !answered(mut r, id + 1, 1798761600000)
+}
+
+test "a component may only call the services of its space" {
+    assert refused_call(["shop"], "shop", "stock", "item_list") == ""
+    assert refused_call(["shop"], "blood_freeflow", "session", "view_set") == ""
+    assert refused_call(["shop"], "hero_router", "services", "service_list") == ""
+    assert refused_call(["shop"], "hero_router", "secrets", "secret_get") != ""
+    assert refused_call(["shop"], "hero_router", "services", "service_set") != ""
+    assert refused_call(["shop"], "hero_proc", "jobs", "job_list") == "hero_proc is not one of the services of this space"
+    assert refused_call(["hero_router"], "hero_router", "users", "user_list") == ""
+}
+
+test "one of another service than those of the space only says why, and keeps its state" {
+    let v = view_with(["a"])
+    v.inside.push(freeflow.space.Component { id: "x", r#is: "bank/safe", state: "{\"page\":\"\"}" })
+    let r = run_of(v)
+    let first: Map<str, str> = Map.new()
+    let _ = answer_all(mut r, "[]")
+    let p = r.stage.picture()
+    let said = false
+    for i in 1..p.nodes.len() { if p.text(i, "pos").contains("bank is not one of the services of this space") { said = true } }
+    assert said
+    r.looks = look(mut r, mut first)
+    assert r.looks.inside[1].state == "{\"page\":\"\"}"
+}
+
+test "back and forward: the one before, and the newest of those after" {
+    let ways: Vec<(u64, u64)> = [(1, 0), (2, 1), (3, 2), (4, 1)]
+    assert back_of(ways, 3) == 2 && back_of(ways, 4) == 1 && back_of(ways, 1) == 0
+    assert forward_of(ways, 1) == 4 && forward_of(ways, 2) == 3 && forward_of(ways, 4) == 0
+}
+
+test "a change names its step, and one that cannot be leaves the view as it was" {
+    let v = view_with(["a"])
+    let got = got_of()
+    let had = v.clone()
+    assert (try { apply(mut v, .Set { id: "a", what: .None, place: .Some("2"), form: .None, state: .None }, ["shop"], got)?.words } catch { rpcbin.Fault { text, .. } => text }) == "Moved Goods"
+    assert v.inside[0].place == "2"
+    assert (try { apply(mut v, .Add { into: "", c: freeflow.space.Component { id: "", r#is: "shop/list" } }, ["shop"], got)?.words } catch { rpcbin.Fault { text, .. } => text }) == "Added Goods"
+    assert v.inside.len() == 2 && v.inside[1].id != "" && v.inside[1].id != "a"
+    let now = v.clone()
+    assert (try { apply(mut v, .Add { into: "", c: freeflow.space.Component { id: "", r#is: "bank/safe" } }, ["shop"], got)?.words } catch { rpcbin.Fault { text, .. } => text }).contains("bank is not one of the services of this space")
+    assert (try { apply(mut v, .Set { id: "top", what: .Some("shop/list"), place: .None, form: .None, state: .None }, ["shop"], got)?.words } catch { rpcbin.Fault { text, .. } => text }).contains("is no layout")
+    assert same_view(now, v) && !same_view(had, v)
+}

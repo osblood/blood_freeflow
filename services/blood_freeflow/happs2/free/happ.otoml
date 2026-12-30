@@ -1,0 +1,24 @@
+O:
+format = "hero.happ/1"
+name   = "free"
+id     = "freeflow.free"
+title  = "Free"
+line   = "Components stand where you put them."
+stage  = "test"
+entry  = "views/main.hview"
+icon   = "layout_grid"
+group  = "Layouts"
+core   = false
+layout = true
+
+[needs]
+services   = ["blood_freeflow"]
+rpc        = ["blood_freeflow.session.*"]
+streams    = []
+flows      = []
+store_mb   = 1
+mutating   = true
+
+[forms.page]
+width  = [320, 0]
+height = [240, 0]

@@ -1,0 +1,57 @@
+/// What the domain `session` does: journeys through a space. What runs is in runs.blood.
+namespace freeflow.session
+
+pub layer SessionApi.Live: SessionApi needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Caller, freeflow.Runs } {
+    fn session_begin(req: SessionBeginReq) -> Session fails { rpcbin.Fault } {
+        let me = freeflow.name_of(rpcbin.Caller.who())
+        let space = freeflow.space_for(req.space_sid, me, .Read)?
+        let view_text = if req.r#view is .Some(v) { freeflow.view_text(freeflow.tidy_view(v)?) } else { space.start.clone() }
+        freeflow.session_of(freeflow.write_session(space.sid ?? "", me, view_text, "Opened ${space.name}")?)?
+    }
+    fn session_mine(space_sid: str) -> std.Vec<SessionCard> fails { rpcbin.Fault } {
+        let me = freeflow.name_of(rpcbin.Caller.who())
+        let _ = freeflow.space_for(space_sid, me, .Read)?
+        let out = [freeflow.card_of(k) for k in store.having<freeflow.KeptSession>([store.word_cell("space_sid", space_sid)])? if k.members.contains(me)]
+        out.sort_by() { a, b => b.last_at.secs.cmp(a.last_at.secs) }
+        out
+    }
+    fn session_read(sid: str) -> Session fails { rpcbin.Fault } { freeflow.session_of(mine(sid)?)? }
+    fn session_act(req: SessionActReq) -> bool fails { rpcbin.Fault } {
+        let _ = mine(req.sid)?
+        freeflow.Runs.act(req.sid, rpcbin.Caller.who(), req.deed)?
+        true
+    }
+    fn session_go(req: SessionGoReq) -> str fails { rpcbin.Fault } {
+        let _ = mine(req.sid)?
+        "${freeflow.Runs.go(req.sid, rpcbin.Caller.who(), req.r#where)?}"
+    }
+    fn session_keep(sid: str) -> bool fails { rpcbin.Fault } {
+        let k = freeflow.space_for(mine(sid)?.space_sid, freeflow.name_of(rpcbin.Caller.who()), .Write)?
+        k.start = freeflow.view_text(freeflow.Runs.looks(sid)?)
+        freeflow.Runs.space_changed(store.put(k)?)
+        true
+    }
+    fn session_drop(sid: str) -> bool fails { rpcbin.Fault } {
+        let _ = mine(sid)?
+        freeflow.Runs.stop(sid, "This session was deleted")
+        freeflow.write_off([sid.clone()], "")?
+        true
+    }
+    fn view_set(req: ViewSetReq) -> str fails { rpcbin.Fault } { let (_, step) = change(req.sid, .Set { id: req.component.clone(), what: req.r#is.clone(), place: req.place.clone(), form: req.form.clone(), state: req.state.clone() })?; step }
+    fn view_add(req: ViewAddReq) -> str fails { rpcbin.Fault } { let (id, _) = change(req.sid, .Add { into: req.into.clone(), c: req.component.clone() })?; id }
+    fn view_replace(req: ViewReplaceReq) -> str fails { rpcbin.Fault } { let (id, _) = change(req.sid, .Replace { id: req.component.clone(), by: req.by.clone() })?; id }
+    fn view_remove(req: ViewRemoveReq) -> str fails { rpcbin.Fault } { let (_, step) = change(req.sid, .Remove { id: req.component.clone() })?; step }
+    fn session_watch(sid: str) -> rpcbin.Follow fails { rpcbin.Fault } {
+        let _ = mine(sid)?
+        rpcbin.Follow { topic: freeflow.Runs.watch(sid, rpcbin.Caller.who())? }
+    }
+}
+
+/// The session, when the caller is in it.
+priv fn mine(sid: str) -> freeflow.KeptSession needs { sql.Db, store.Place, rpcbin.Caller } fails { rpcbin.Fault } { freeflow.session_for(sid, freeflow.name_of(rpcbin.Caller.who()))? }
+
+priv fn change(sid: str, c: freeflow.Change) -> (str, str) needs { sql.Db, store.Place, rpcbin.Caller, freeflow.Runs } fails { rpcbin.Fault } {
+    let _ = mine(sid)?
+    let (id, nr) = freeflow.Runs.change(sid, rpcbin.Caller.who(), c)?
+    (id, "$nr")
+}

@@ -23,13 +23,15 @@ Component = {
   inside: [Component]
 }
 
-# Space [rootobject]
 # A context: its components, services, access and start.
 Space = {
-  name:        str @nonblank
+  sid:         str
+  name:        str
   description: str           # what the space is about; the agent starts from it
   services:    [str]         # names of the services it works with
   theme:       Theme
   access:      [Access]      # always at least one admin
   start:       Component     # the view that a new session begins with
+  created_at:  otime
+  updated_at:  otime
 }

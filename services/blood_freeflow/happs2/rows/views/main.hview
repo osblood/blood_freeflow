@@ -1,0 +1,24 @@
+# Components below each other. A place is a number: the lowest stands at the top, and one without a number comes after those.
+view main "Rows"
+
+use blood_freeflow.session
+
+fn rank(c: {}, i: int) -> number = c.place.matches("^[0-9.]+$") ? double(c.place) : 1000.0 + double(i)
+let all = ui.inside.transformList(i, c, c.merge({rank=rank(c, i)})).sortBy(c, c.rank)
+
+action close(id: string) = call blood_freeflow.session.view_remove(req={sid=ui.session, component=id})
+    on err: toast danger err.message
+
+if size(all) == 0
+    Column width="fill" height="fill" align=center justify=center gap=1.5
+        Text "Nothing here yet" size=17 weight=medium
+        Text "Add a component to begin." tone=mut
+elif size(all) == 1
+    Column width="fill" height="fill" pad=(ui.width < 1200 ? 4 : 6)
+        Inside all[0].id width="fill" height="fill" closable=true
+            on closed: close(id=all[0].id)
+else
+    Scroll width="fill" height="fill" gap=(ui.width < 1200 ? 8 : 10) pad=(ui.width < 1200 ? 4 : 6)
+        for c in all key c.id
+            Inside c.id width="fill" closable=true
+                on closed: close(id=c.id)

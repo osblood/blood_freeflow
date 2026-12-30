@@ -1,0 +1,34 @@
+O:
+# What people say when they need this domain, in their own words. Only for finding
+# the domain; what it does is in intent.otoml. Written by AI from the schema.
+format      = "hero.sentences/1"
+module      = "blood_freeflow"
+domain      = "session"
+source_hash = "sha256:9d9bcfbb7fa62b2633848d9c365bf6078049e191ee491d7c33dd177eb6ee63a7"
+
+sentences = [
+  "Go back",
+  "No, the one before that",
+  "Take me to where I was yesterday",
+  "Put these two next to each other",
+  "Close that",
+  "Make it bigger",
+  "Show me the planner as well",
+  "Can I see node 2 instead?",
+  "Move the chat to the right",
+  "That was better before",
+  "Leave it like this for next time",
+  "Start over with a clean screen",
+  "I want the list on the side and the rest beside it",
+  "What did I just do?",
+  "It should always open like this",
+  "Too much on the screen, only keep the calendar",
+  "Show the board of the roof project here",
+  "And now everything in rows",
+  "Where did my window with the jobs go?",
+  "Forget this whole session",
+  "I pressed something and now the list is gone, can you bring it back?",
+  "Put the clock somewhere small in the corner",
+  "Only the ones that failed, please",
+  "My colleague changed the view, what did they do?",
+]

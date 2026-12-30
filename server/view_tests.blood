@@ -1,0 +1,75 @@
+namespace freeflow
+
+priv fn part(id: str, what: str) -> freeflow.space.Component { freeflow.space.Component { id: id.clone(), r#is: what.clone() } }
+priv fn ours(what: str) -> bool { what.starts_with("blood_freeflow/") }
+
+test "a component gets a name of its own, and stands in the top layout" {
+    let v = empty_view()
+    assert add_to(mut v, "", part("", "hero_proc/proc"), { w => ours(w) })? == "proc"
+    assert add_to(mut v, "top", part("proc", "hero_proc/proc"), { w => ours(w) })? == "proc_2"
+    assert ids_of(v) == ["top", "proc", "proc_2"]
+}
+
+test "a view that is no layout goes into one when something is added" {
+    let v = part("proc", "hero_proc/proc")
+    let id = add_to(mut v, "", part("", "blood_planner/planner"), { w => ours(w) })?
+    assert id == "planner" && v.r#is == FIRST_LAYOUT && ids_of(v) == ["top", "proc", "planner"]
+}
+
+test "nothing stands in what is no layout, or in what is not there" {
+    let v = empty_view()
+    let _ = add_to(mut v, "", part("a", "x/a"), { w => ours(w) })?
+    assert (try add_to(mut v, "a", part("", "x/b"), { w => ours(w) })) is .Err(_)
+    assert (try add_to(mut v, "zz", part("", "x/b"), { w => ours(w) })) is .Err(_)
+    assert (try add_to(mut v, "", part("", "x/../b"), { w => ours(w) })) is .Err(_)
+}
+
+test "one is taken away with what stands in it, and one put in its place keeps the place" {
+    let v = empty_view()
+    let inner = part("rows", "blood_freeflow/rows")
+    inner.place = "0 0 0.5 1"
+    inner.inside.push(part("a", "x/a"))
+    v.inside.push(inner)
+    v.inside.push(part("b", "x/b"))
+    let w = v.clone()
+    take_from(mut w, "rows")?
+    assert ids_of(w) == ["top", "b"]
+    assert replace_in(mut v, "rows", part("", "x/a"))? == "a"
+    assert ids_of(v) == ["top", "a", "b"] && v.inside[0].place == "0 0 0.5 1"
+    take_from(mut v, "top")?
+    assert same_view(v, empty_view())
+}
+
+test "a view from outside is refused when it is wrong" {
+    let two = empty_view()
+    two.inside.push(part("a", "x/a")); two.inside.push(part("a", "x/a"))
+    // The second gets another name.
+    assert ids_of(tidy_view(two)?) == ["top", "a", "a_2"]
+    let bad = part("a", "x/a")
+    bad.state = "{"
+    assert (try tidy_view(bad)) is .Err(_) && (try tidy_view(part("a", "nothing"))) is .Err(_)
+}
+
+test "what a view looks like does not hang on its ids" {
+    let a = part("a", "x/a")
+    assert same_view(a, part("b", "x/a"))
+    let c = part("a", "x/a")
+    c.state = "{}"
+    assert !same_view(a, c)
+}
+
+test "rights: the highest counts, and a name that is empty has none" {
+    let list: Vec<KeptAccess> = [KeptAccess { who: "Ab", right: "read" }, KeptAccess { who: "ab", right: "write" }, KeptAccess { who: "", right: "admin" }]
+    assert right_in(list, "ab") is .Some(.Write) && right_in(list, "cd") is .None && right_in(list, "") is .None
+}
+
+test "only this Hero and its admins may use it" {
+    let s = rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, user_key: .Some("AB"), ends_at: rpcbin.Time { secs: 0 } }
+    assert (try may_use(s)) is .Err(_)
+    let admin = rpcbin.SessionInfo { admin: true, ..s.clone() }
+    assert (try may_use(admin)) is .Ok(_) && name_of(admin) == "ab"
+    let nobody = rpcbin.SessionInfo { admin: true, anonymous: true, ..s.clone() }
+    assert (try may_use(nobody)) is .Err(_)
+    let hero = rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, box: true, ends_at: rpcbin.Time { secs: 0 } }
+    assert (try may_use(hero)) is .Ok(_) && name_of(hero) == "box"
+}

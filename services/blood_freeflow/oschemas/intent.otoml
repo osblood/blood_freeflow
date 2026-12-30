@@ -1,0 +1,29 @@
+O:
+format  = "hero.intent/1"
+level   = "module"
+module  = "blood_freeflow"
+summary = "Spaces in which people and agents work with the services of a Hero: what is shown, how it stands, and a journey in which one can go back and forward"
+source_hash = "sha256:ab16951f71c54c08efe44fb8aa92d8b9c4ae5cabf8b48844e108fd18f6df7a31"
+
+purposes = [
+  "make a space for the renovation of the house",
+  "which spaces do I have on this Hero",
+  "show the planner and the processes next to each other",
+  "put the calendar in my view",
+  "take the clock out of the view",
+  "go back to what I saw before",
+  "go forward again to the step I left",
+  "keep this view as the start of the space",
+  "open a new session in my work space",
+  "continue where I was yesterday in this space",
+  "which components can I add to this space",
+  "change the layout to a sidebar with the rest beside it",
+  "give the space another name and icon",
+  "let the space also use the planner service",
+  "delete the old test space with all its sessions",
+  "show only the failed jobs in the process list on screen",
+  "replace the list with the detail of node 2",
+  "move the chat to the right half of the screen",
+  "what did I do in this session so far",
+  "why does a component say that its service does not run",
+]

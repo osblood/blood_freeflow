@@ -8,8 +8,6 @@ forge_org   = "blood_code"
 forge_repo  = "blood_freeflow"
 forge_repo_branch = "development"
 
-services = []
-
 [[content]]
 name         = "blood_freeflow_docs"
 path         = "docs"
@@ -27,3 +25,24 @@ description  = "How Freeflow works, and the steps in which it is made."
 status       = "ok"
 content_type = "hero_doc"
 dependencies = []
+
+[[services]]
+name = "blood_freeflow"
+path = "services/blood_freeflow"
+display = "Blood Freeflow"
+description = "The spaces and sessions of the people of this Hero, and the components that run in them."
+version = "0.1.0"
+status = "construction"
+prefix = ""
+purpose = ["rpc"]
+implementation = "other"
+# It has one socket, rpc_bin.sock, and that is not declared: hero_router would take another name than
+# `rpc` as another service. Without one it takes the name of the repo.
+sockets = []
+dioxuswidgets = []
+dependencies = []
+
+[[services.binaries]]
+name = "hfreeflow"
+server_args = ["--server"]
+description = "The server (--server) and the standard commands."

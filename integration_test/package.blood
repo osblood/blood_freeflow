@@ -1,0 +1,10 @@
+/// The program that tests the service that runs here, as a window would use it. See run.sh.
+Package {
+    name: "freeflow_integration"
+    entry: "freeflow_integration.main"
+    deps: [
+        Dep { name: "freeflow", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
+        Dep { name: "router_client", caps: [.Env, .Net] },
+        Dep { name: "happ", caps: [.Fs] },
+    ]
+}

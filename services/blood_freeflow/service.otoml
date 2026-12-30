@@ -1,0 +1,17 @@
+O:
+format      = "hero.service/1"
+name        = "blood_freeflow"
+title       = "Freeflow"
+line        = "Spaces with the components of your Hero"
+description = "Keeps the spaces and sessions of the people of this Hero, and runs the components that are shown in them."
+status      = "construction"
+tags        = []
+
+[[programs]]
+name = "hfreeflow"
+kind = "daemon"
+dir  = "server"
+line = "The server (--server) and the standard commands."
+
+[run]
+args = ["--server"]

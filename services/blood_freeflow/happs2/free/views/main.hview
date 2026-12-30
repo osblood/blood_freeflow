@@ -1,0 +1,68 @@
+# Components stand where a person puts them. One that nobody put anywhere gets a place by itself.
+view main "Free"
+
+use blood_freeflow.session
+
+# A place is four parts of the layout: "x y width height", each from 0 to 1. The space between is not in it.
+let edge = ui.width < 1200 ? 16.0 : 24.0
+let between = ui.width < 1200 ? 20.0 : 28.0
+let across = double(ui.width) - 2.0 * edge + between
+let down = double(ui.height) - 2.0 * edge + between
+# Too narrow for things beside each other.
+let slim = ui.width < 640
+
+fn numbers(place: string) -> [number] = place.split(" ").filter(t, t != "").map(t, double(t))
+fn is_placed(c: {}) -> bool = cel.bind(n, numbers(c.place), size(n) == 4 && n[2] > 0.0 && n[3] > 0.0)
+fn box(n: [number]) -> {} = {x=n[0], y=n[1], w=n[2], h=n[3]}
+
+# How `count` components stand when nobody said anything: one fills it, two stand side by side, of three the first is large.
+fn columns(count: int) -> int = count < 2 ? 1 : count < 5 ? 2 : count < 10 ? 3 : 4
+fn lines(count: int, cols: int) -> int = (count + cols - 1) / cols
+fn cell(i: int, count: int, cols: int, rows: int) -> {} = cel.bind(row, i / cols, cel.bind(there, row == rows - 1 ? count - row * cols : cols, \
+    {x=double(i % cols) / double(there), y=double(row) / double(rows), w=1.0 / double(there), h=1.0 / double(rows)}))
+fn slot(i: int, count: int) -> {} = count == 3 ? [{x=0.0, y=0.0, w=0.5, h=1.0}, {x=0.5, y=0.0, w=0.5, h=0.5}, {x=0.5, y=0.5, w=0.5, h=0.5}][i] : cell(i, count, columns(count), lines(count, columns(count)))
+
+# How much of `a` lies under one of the others, at most.
+fn shared(a: {}, b: {}) -> number = math.greatest(0.0, math.least(a.x + a.w, b.x + b.w) - math.greatest(a.x, b.x)) * math.greatest(0.0, math.least(a.y + a.h, b.y + b.h) - math.greatest(a.y, b.y)) / (a.w * a.h)
+fn hidden_by(a: {}, others: [{}]) -> bool = others.exists(o, shared(a, o) > 0.4)
+fn is_free(a: {}, others: [{}]) -> bool = !others.exists(o, shared(a, o) > 0.02)
+
+let halves = [{x=0.0, y=0.0, w=0.5, h=1.0}, {x=0.5, y=0.0, w=0.5, h=1.0}, {x=0.0, y=0.0, w=1.0, h=0.5}, {x=0.0, y=0.5, w=1.0, h=0.5}]
+let quarters = [{x=0.0, y=0.0, w=0.5, h=0.5}, {x=0.5, y=0.0, w=0.5, h=0.5}, {x=0.0, y=0.5, w=0.5, h=0.5}, {x=0.5, y=0.5, w=0.5, h=0.5}]
+let ninths = lists.range(9).map(i, cell(i, 9, 3, 3))
+
+let all = ui.inside
+let placed = all.filter(c, is_placed(c)).map(c, box(numbers(c.place)))
+let loose = all.filter(c, !is_placed(c)).map(c, c.id)
+let rooms = (halves + quarters + ninths).filter(r, is_free(r, placed))
+fn place_of(c: {}, i: int, count: int) -> {} = is_placed(c) ? box(numbers(c.place)) : cel.bind(s, slot(i, count), \
+    !hidden_by(s, placed) || size(rooms) == 0 ? s : size(loose) == 1 ? rooms[0] : rooms.filter(r, r.w * r.h < 0.3)[?loose.indexOf(c.id)].orValue(s))
+let stand = all.transformList(i, c, place_of(c, i, size(all)).merge({id=c.id}))
+
+# To the nearest of 48 lines across and 32 down, so that things stand in line.
+fn snap(x: number, n: number) -> number = math.round(x * n) / n
+fn within(x: number, low: number, high: number) -> number = math.greatest(low, math.least(high, x))
+fn part(x: number) -> string = string(math.round(x * 10000.0) / 10000.0)
+fn words(x: number, y: number, w: number, h: number) -> string = cel.bind(a, within(snap(w, 48.0), 0.125, 1.0), cel.bind(b, within(snap(h, 32.0), 0.125, 1.0), \
+    part(within(snap(x, 48.0), 0.0, 1.0 - a)) + " " + part(within(snap(y, 32.0), 0.0, 1.0 - b)) + " " + part(a) + " " + part(b)))
+
+action put(id: string, to: string) = call blood_freeflow.session.view_set(req={sid=ui.session, component=id, place=to})
+    on err: toast danger err.message
+action close(id: string) = call blood_freeflow.session.view_remove(req={sid=ui.session, component=id})
+    on err: toast danger err.message
+
+if size(all) == 0
+    Column width="fill" height="fill" align=center justify=center gap=1.5
+        Text "Nothing here yet" size=17 weight=medium
+        Text "Add a component to begin." tone=mut
+elif slim
+    Scroll width="fill" height="fill" gap=7 pad=4
+        for c in all key c.id
+            Inside c.id width="fill" closable=true
+                on closed: close(id=c.id)
+else
+    Stack width="fill" height="fill"
+        for p in stand key p.id
+            Inside p.id x=(edge + p.x * across) y=(edge + p.y * down) width=(p.w * across - between) height=(p.h * down - between) movable=true resizable=true closable=true
+                on moved: put(id=p.id, to=words((x * ui.width - edge) / across, (y * ui.height - edge) / down, (width * ui.width + between) / across, (height * ui.height + between) / down))
+                on closed: close(id=p.id)

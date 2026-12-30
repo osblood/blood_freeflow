@@ -1,0 +1,30 @@
+O:
+# What people say when they need this domain, in their own words. Only for finding
+# the domain; what it does is in intent.otoml. Written by AI from the schema.
+format      = "hero.sentences/1"
+module      = "blood_freeflow"
+domain      = "space"
+source_hash = "sha256:e0a7565cd764130f4b456835f1182fd35ecbff610ed94887fbbbd68c6d7c767e"
+
+sentences = [
+  "I need a place of its own for the wedding",
+  "Where are all my spaces?",
+  "Make me a space for the band",
+  "Call it Kitchen instead of House",
+  "This one should be green",
+  "Can I have the planner in here too?",
+  "What else can I put in here?",
+  "I don't need the holiday space any more",
+  "Which things can this Hero show me?",
+  "Set up something for my new job",
+  "Why can't I find the calendar in this space?",
+  "Take the terminal out of this space, the kids use it",
+  "A separate corner for the school project, please",
+  "Is there a small version of the process list?",
+  "Give it a better picture",
+  "I made a space last week and can't remember its name",
+  "Everything about the garden should be together somewhere",
+  "Throw the old one away, with everything in it",
+  "What kinds of arrangements are there?",
+  "My sister should have her own space on this machine",
+]

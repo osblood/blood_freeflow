@@ -1,0 +1,174 @@
+/// The happs that can stand in a view: those that the running services of this Hero carry in them, and the layouts,
+/// which this program carries itself. hero_router hands out those of the others. Nothing is listed here.
+namespace freeflow
+
+/// One happ, as the router lists it.
+pub struct Listed { pub service: str, pub hash: str, pub happ: ListedHapp }
+
+@derive(std.Json)
+pub struct ListedHapp { pub name: str, pub id: str = "", pub title: str = "", pub line: str = "", pub icon: str = "" }
+
+@derive(std.Json)
+priv struct ListRow { priv service: str, priv hash: str = "", priv happ: ListedHapp }
+
+@derive(std.Json)
+priv struct Why { priv message: str = "" }
+
+@derive(std.Json)
+priv struct ListAnswer { priv result: Option<Vec<ListRow>> = .None, priv error: Option<Why> = .None }
+
+@derive(std.Json)
+priv struct Pack { priv hash: str, priv packed: Vec<u8> }
+
+@derive(std.Json)
+priv struct PackAnswer { priv result: Option<Pack> = .None, priv error: Option<Why> = .None }
+
+/// The files of one happ.
+pub struct Files { pub name: str, pub texts: Vec<happ.Text> }
+
+/// All happs of one service, out of the program with this hash.
+pub struct Shelf { pub hash: str, pub happs: Vec<Files> }
+
+/// What was read already. A program with the same hash carries the same files.
+pub struct Library {
+    pub shelves: Map<str, Shelf> = Map.new()
+    pub list: Vec<Listed> = []
+    pub listed_at: i64 = 0
+}
+
+/// How long the list of the router is good, in milliseconds. A service that starts is seen after this.
+priv const LIST_MS: i64 = 3000
+
+/// What can stand in a view, and what it is made of.
+pub shareable service Happs {
+    fn list() -> Result<Vec<Listed>, str>
+    /// The files of a happ, with the hash of the program that they come from.
+    fn files(service: str, name: str) -> Result<(str, Vec<happ.Text>), str>
+    /// The happs that this program carries itself: the layouts.
+    fn own() -> Vec<str>
+}
+
+pub layer Happs.Live(socket: str, own: rpcbin.Carried, known: std.sync.Mutex<Library>): Happs needs { std.sys.Net, std.sys.Clock } {
+    fn list() -> Result<Vec<Listed>, str> { list_now(socket, known) }
+    fn own() -> Vec<str> { own_names(own) }
+    fn files(service: str, name: str) -> Result<(str, Vec<happ.Text>), str> {
+        if service == NAME {
+            let hash = std.enc.hex_str(own.hash)
+            return match open_pack(own.files, hash) { .Ok(s) => texts_of(s, name, service), .Err(why) => .Err(why) }
+        }
+        let all = match list_now(socket, known) { .Ok(x) => x, .Err(why) => return .Err(why) }
+        let hash = ""
+        for x in all { if x.service == service && x.happ.name == name { hash = x.hash.clone() } }
+        let runs = all.any { x => x.service == service }
+        if hash == "" { return .Err(if runs { "$service has no component “$name”" } else { "$service does not run now, or has no components" }) }
+        let had: Option<Result<(str, Vec<happ.Text>), str>> = known.with { mut l => if l.shelves.get_view(service) is .Some(s) && s.hash == hash { .Some(texts_of(s, name, service)) } else { .None } }
+        if had is .Some(x) { return x }
+        let shelf = match ask_pack(socket, service) { .Ok(s) => s, .Err(why) => return .Err("$service: $why") }
+        let out = texts_of(shelf, name, service)
+        known.with { mut l => l.shelves.insert(service.clone(), copy_shelf(shelf)) }
+        out
+    }
+}
+
+priv fn list_now(socket: str, known: std.sync.Mutex<Library>) -> Result<Vec<Listed>, str> needs { std.sys.Net, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1000000
+    let kept: Option<Vec<Listed>> = known.with { mut l => if l.listed_at > 0 && now - l.listed_at < LIST_MS { .Some([copy_of(x) for x in l.list]) } else { .None } }
+    if kept is .Some(all) { return .Ok(all) }
+    let got = match router_client.call(socket, "hero_router", "services", "happ_list", "{\"req\":{\"hero\":\"\",\"kind\":\"happs2\"}}") { .Ok(body) => read_list(body), .Err(why) => .Err(why) }
+    if got is .Ok(all) { known.with { mut l => l.list = [copy_of(x) for x in all]; l.listed_at = now } }
+    got
+}
+
+priv fn copy_of(x: Listed) -> Listed { x.clone() }
+priv fn copy_shelf(s: Shelf) -> Shelf { s.clone() }
+
+priv fn texts_of(s: Shelf, name: str, service: str) -> Result<(str, Vec<happ.Text>), str> {
+    for h in s.happs { if h.name == name { return .Ok((s.hash.clone(), [t.clone() for t in h.texts])) } }
+    .Err("$service has no component “$name”")
+}
+
+pub fn read_list(body: str) -> Result<Vec<Listed>, str> {
+    let got = std.json.decode<ListAnswer>(body) catch { std.json.Bad { .. } => return .Err("hero_router gave a list of components that cannot be read") }
+    if got.error is .Some(e) { return .Err("hero_router: ${e.message}") }
+    let out = [Listed { service: r.service.clone(), hash: r.hash.clone(), happ: r.happ.clone() } for r in got.result ?? [] if r.service != NAME]
+    out.sort_by() { a, b => std.text.cmp("${a.service}/${a.happ.title}", "${b.service}/${b.happ.title}") }
+    .Ok(out)
+}
+
+/// The happs in the packed files of a program. They have to be those of `hash`.
+pub fn open_pack(packed: Vec<u8>, hash: str) -> Result<Shelf, str> {
+    let want = std.enc.hex_decode_vec(hash) ?? []
+    let files = rpcbin.unpack_meta(packed, want) catch { rpcbin.BadMeta { what } => return .Err(what.clone()) }
+    let out: Vec<Files> = []
+    for f in files {
+        // `services/<name>/happs2/<happ>/…`: the folder can have another name than the program that runs.
+        let parts = f.path.split("/")
+        if parts.len() < 5 || parts[2] != "happs2" || !(f.path.ends_with(".hview") || f.path.ends_with(".otoml")) { continue }
+        let name = parts[3].clone()
+        let front = parts[0].len() + parts[1].len() + parts[2].len() + name.len() + 4
+        let text = std.text.from_utf8(f.data) catch { std.Malformed { .. } => return .Err("${f.path} is not text") }
+        let t = happ.Text { path: f.path[front..f.path.len()].clone(), text }
+        let at = out.len()
+        for i in 0..out.len() { if out[i].name == name { at = i } }
+        if at < out.len() { out[at].texts.push(t) } else { out.push(Files { name, texts: [t] }) }
+    }
+    .Ok(Shelf { hash: hash.clone(), happs: out })
+}
+
+priv fn ask_pack(socket: str, service: str) -> Result<Shelf, str> needs { std.sys.Net } {
+    let body = match router_client.call(socket, "hero_router", "services", "metadata_pack", "{\"req\":{\"hero\":\"\",\"service\":${std.json.encode(service)}}}") { .Ok(b) => b, .Err(why) => return .Err(why) }
+    let got = std.json.decode<PackAnswer>(body) catch { std.json.Bad { .. } => return .Err("hero_router gave files that cannot be read") }
+    if got.error is .Some(e) { return .Err(e.message.clone()) }
+    let .Some(p) = got.result else { return .Err("it carries nothing") }
+    open_pack(p.packed, p.hash)
+}
+
+/// The text of `happ.otoml`.
+pub fn card_text(texts: Vec<happ.Text>) -> str { for t in texts { if t.path == "happ.otoml" { return t.text.clone() } }; "" }
+
+/// What a happ says of itself, as something to add. One that names no forms counts as a page.
+pub fn offer_of(service: str, name: str, texts: Vec<happ.Text>) -> freeflow.space.Offer {
+    let text = card_text(texts)
+    let a = happ.About.read(text)
+    let (forms, layout) = forms_in(text)
+    if forms.is_empty() { forms.push("page") }
+    freeflow.space.Offer { r#is: "$service/$name", title: if a.title == "" { name.clone() } else { a.title.clone() }, line: a.line.clone(), icon: a.icon.clone(), r#service: service.clone(), forms, layout }
+}
+
+/// The names of the forms in a `happ.otoml`, and whether it is a layout.
+priv fn forms_in(text: str) -> (Vec<str>, bool) {
+    let forms: Vec<str> = []
+    let layout = false
+    let top = true
+    for l in text.split("\n") {
+        let line = l.trim()
+        if line.starts_with("[") {
+            top = false
+            if line.starts_with("[forms.") && line.ends_with("]") { forms.push(line[7..line.len() - 1].trim().clone()) }
+        } else if top && line.starts_with("layout") && line.ends_with("true") { layout = true }
+    }
+    (forms, layout)
+}
+
+pub fn own_names(own: rpcbin.Carried) -> Vec<str> { match open_pack(own.files, std.enc.hex_str(own.hash)) { .Ok(s) => [h.name.clone() for h in s.happs], .Err(_) => [] } }
+
+/// The files of all these components: `<service>/<happ>`. One that cannot be had says why.
+pub fn fetch(whats: Vec<str>) -> Map<str, Got> needs { Happs } {
+    let out: Map<str, Got> = Map.new()
+    for w in whats {
+        if out.contains(w) { continue }
+        let .Some((service, name)) = parts_of(w) else { out.insert(w.clone(), Got { why: "`$w` is no component" }); continue }
+        let g = match Happs.files(service, name) {
+            .Ok((hash, texts)) => { let o = offer_of(service, name, texts); Got { hash, texts, title: o.title.clone(), layout: o.layout } }
+            .Err(why) => Got { why }
+        }
+        out.insert(w.clone(), g)
+    }
+    out
+}
+
+pub fn whats_of(v: freeflow.space.Component) -> Vec<str> {
+    let out: Vec<str> = []
+    walk(v, "", 0, { c, _, _ => if !out.contains(c.r#is) { out.push(c.r#is.clone()) } })
+    out
+}

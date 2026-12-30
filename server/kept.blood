@@ -1,0 +1,195 @@
+/// What is kept in SQLite: spaces, sessions and steps. These are not the types of the schema: each step is a row of
+/// its own, so a long session is not written again at each press. A view is kept as JSON.
+namespace freeflow
+
+@derive(store.Obin, std.Json)
+pub struct KeptAccess { pub who: str, pub right: str }
+
+@derive(store.Obin, std.Json)
+pub struct KeptSpace {
+    pub sid: Option<str> = .None
+    pub made_at: Option<str> = .None
+    pub changed_at: Option<str> = .None
+    pub name: str
+    pub description: str = ""
+    pub services: Vec<str> = []
+    pub icon: str = ""
+    pub color: str = ""
+    pub access: Vec<KeptAccess> = []
+    pub start: str
+}
+
+@derive(store.Obin, std.Json)
+pub struct KeptSession {
+    pub sid: Option<str> = .None
+    pub made_at: Option<str> = .None
+    pub changed_at: Option<str> = .None
+    pub space_sid: str
+    pub members: Vec<str> = []
+    /// The number of the step that is shown.
+    pub now: u64 = 0
+    /// How many steps were made, and what the last one did.
+    pub steps: u64 = 0
+    pub last: str = ""
+}
+
+@derive(store.Obin, std.Json)
+pub struct KeptStep {
+    pub sid: Option<str> = .None
+    pub made_at: Option<str> = .None
+    pub changed_at: Option<str> = .None
+    pub session_sid: str
+    /// From 1. The id of a step is this number.
+    pub nr: u64
+    /// 0: it is the first.
+    pub after: u64 = 0
+    pub at: rpcbin.Time
+    pub who: str
+    pub component: str = ""
+    pub action: str = ""
+    pub looks: str
+}
+
+/// They stand together in one index.
+priv const DOMAIN: str = "freeflow"
+priv fn index_columns() -> Vec<(str, str)> { [("space_sid", "str"), ("session_sid", "str")] }
+
+impl store.Row for KeptSpace {
+    fn domain() -> str { DOMAIN }
+    fn kind() -> str { "space" }
+    fn title() -> str { "space" }
+    fn sid(x: Self) -> str { (x.sid ?? "").clone() }
+    fn made_at(x: Self) -> str { (x.made_at ?? "").clone() }
+    fn stamp(mut x: Self, sid: str, made_at: str, now: str) { x.sid = .Some(sid.clone()); x.made_at = .Some(made_at.clone()); x.changed_at = .Some(now.clone()) }
+    fn index_fields() -> Vec<(str, str)> { index_columns() }
+}
+impl store.Rules for KeptSpace {}
+
+impl store.Row for KeptSession {
+    fn domain() -> str { DOMAIN }
+    fn kind() -> str { "session" }
+    fn title() -> str { "session" }
+    fn sid(x: Self) -> str { (x.sid ?? "").clone() }
+    fn made_at(x: Self) -> str { (x.made_at ?? "").clone() }
+    fn stamp(mut x: Self, sid: str, made_at: str, now: str) { x.sid = .Some(sid.clone()); x.made_at = .Some(made_at.clone()); x.changed_at = .Some(now.clone()) }
+    fn index_fields() -> Vec<(str, str)> { index_columns() }
+    fn cells(x: Self) -> Vec<store.Cell> { [store.word_cell("space_sid", x.space_sid)] }
+}
+impl store.Rules for KeptSession {}
+
+impl store.Row for KeptStep {
+    fn domain() -> str { DOMAIN }
+    fn kind() -> str { "step" }
+    fn title() -> str { "step" }
+    fn sid(x: Self) -> str { (x.sid ?? "").clone() }
+    fn made_at(x: Self) -> str { (x.made_at ?? "").clone() }
+    fn stamp(mut x: Self, sid: str, made_at: str, now: str) { x.sid = .Some(sid.clone()); x.made_at = .Some(made_at.clone()); x.changed_at = .Some(now.clone()) }
+    fn index_fields() -> Vec<(str, str)> { index_columns() }
+    fn cells(x: Self) -> Vec<store.Cell> { [store.word_cell("session_sid", x.session_sid)] }
+}
+impl store.Rules for KeptStep {}
+
+/// Opens the rows; called at the start. `shape` gets another word when a type above changes.
+pub fn open_kept() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault } {
+    if store.open(store.Domain { name: DOMAIN, oschema: 7, shape: "1", kinds: ["space", "session", "step"], fields: index_columns() })? {
+        store.index_all<KeptSpace>()?
+        store.index_all<KeptSession>()?
+        store.index_all<KeptStep>()?
+    }
+}
+
+priv fn secs_of(x: Option<str>) -> rpcbin.Time { rpcbin.Time { secs: std.text.parse_i64(x ?? "0") ?? 0 } }
+
+pub fn view_text(v: freeflow.space.Component) -> str { std.json.encode(v) }
+
+/// A view that cannot be read is an empty one: better than a session that never opens again.
+pub fn view_of(text: str) -> freeflow.space.Component { std.json.decode<freeflow.space.Component>(text) catch { std.json.Bad { .. } => empty_view() } }
+
+pub fn space_of(k: KeptSpace) -> freeflow.space.Space {
+    freeflow.space.Space {
+        sid: (k.sid ?? "").clone(), name: k.name.clone(), description: k.description.clone(), services: k.services.clone()
+        theme: freeflow.space.Theme { icon: k.icon.clone(), color: k.color.clone() }
+        access: [freeflow.space.Access { who: a.who.clone(), right: right_of(a.right) } for a in k.access]
+        start: view_of(k.start), created_at: secs_of(k.made_at), updated_at: secs_of(k.changed_at)
+    }
+}
+
+pub fn step_of(k: KeptStep) -> freeflow.session.Step {
+    freeflow.session.Step { id: "${k.nr}", after: if k.after == 0 { "" } else { "${k.after}" }, at: k.at, who: k.who.clone(), component: k.component.clone(), action: k.action.clone(), r#view: view_of(k.looks) }
+}
+
+/// The steps of a session, in the order in which they were made.
+pub fn steps_of(session: str) -> Vec<KeptStep> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let all = store.having<KeptStep>([store.word_cell("session_sid", session)])?
+    all.sort_by() { a, b => a.nr.cmp(b.nr) }
+    all
+}
+
+pub fn session_of(k: KeptSession) -> freeflow.session.Session needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let sid = (k.sid ?? "").clone()
+    let steps = steps_of(sid)?
+    freeflow.session.Session { sid, space_sid: k.space_sid.clone(), members: k.members.clone(), steps: [step_of(s) for s in steps], now: "${k.now}" }
+}
+
+pub fn card_of(k: KeptSession) -> freeflow.session.SessionCard {
+    freeflow.session.SessionCard { sid: (k.sid ?? "").clone(), space_sid: k.space_sid.clone(), begun_at: secs_of(k.made_at), last_at: secs_of(k.changed_at), last: k.last.clone(), steps: k.steps.to_u32(), members: k.members.clone() }
+}
+
+// Each of these is one write: all of it, or nothing.
+
+/// Makes a new session with its first step. Gives it back as it is kept.
+pub fn write_session(space: str, who: str, looks: str, action: str) -> KeptSession needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
+        let k = store.put(KeptSession { space_sid: space.clone(), members: [who.clone()], now: 1, steps: 1, last: action.clone() })?
+        let _ = store.set(KeptStep { session_sid: (k.sid ?? "").clone(), nr: 1, at: clock_time(), who: who.clone(), action: action.clone(), looks: looks.clone() })?
+        k
+    } }? } catch {
+        rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data },
+        e => fail store.broken(e),
+    }
+}
+
+/// Adds a step after the one that is shown, and shows it. Gives its number.
+pub fn write_step(session: str, who: str, component: str, action: str, looks: str) -> u64 needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
+        let k = store.get<KeptSession>(session)?
+        let nr = k.steps + 1
+        let _ = store.set(KeptStep { session_sid: session.clone(), nr, after: k.now, at: clock_time(), who: who.clone(), component: component.clone(), action: action.clone(), looks: looks.clone() })?
+        k.steps = nr
+        k.now = nr
+        k.last = action.clone()
+        let _ = store.set(k)?
+        nr
+    } }? } catch {
+        rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data },
+        e => fail store.broken(e),
+    }
+}
+
+/// The view after a step became another one, because what it did took a moment.
+pub fn write_looks(session: str, nr: u64, looks: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    for s in store.having<KeptStep>([store.word_cell("session_sid", session)])? { if s.nr == nr { let x = s.clone(); x.looks = looks.clone(); let _ = store.set(x)? } }
+}
+
+/// Shows another step.
+pub fn write_now(session: str, nr: u64) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let k = store.get<KeptSession>(session)?
+    k.now = nr
+    let _ = store.set(k)?
+}
+
+/// Takes sessions away, with all their steps, and a space when there is one.
+pub fn write_off(sessions: Vec<str>, space: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } {
+        for sid in sessions {
+            for s in store.having<KeptStep>([store.word_cell("session_sid", sid)])? { let _ = store.delete<KeptStep>(s.sid ?? "")? }
+            let _ = store.delete<KeptSession>(sid)?
+        }
+        if space != "" { let _ = store.delete<KeptSpace>(space)? }
+    } }? } catch {
+        rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data },
+        e => fail store.broken(e),
+    }
+}
+
+pub fn clock_time() -> rpcbin.Time needs { std.sys.Clock } { rpcbin.Time { secs: std.sys.Clock.wall().ns / 1000000000 } }

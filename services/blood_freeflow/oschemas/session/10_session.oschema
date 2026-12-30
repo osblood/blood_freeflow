@@ -11,10 +11,10 @@ Step = {
   view:      space:Component  # the view after it
 }
 
-# Session [rootobject]
 # A journey through a space: its members and its steps.
 Session = {
-  space_sid: str @index @ref(space:Space)
+  sid:       str
+  space_sid: str
   members:   [str]   # user_keys, or "box"
   steps:     [Step]  # in the order they were done; a session can go more than one way
   now:       str     # id of the step that is shown

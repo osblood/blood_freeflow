@@ -1,0 +1,90 @@
+/// What the domain `space` does: the spaces of a person on this Hero.
+namespace freeflow.space
+
+/// What a space may be called, and how much may be said about it.
+priv const NAME_MOST: u64 = 100
+priv const ABOUT_MOST: u64 = 20000
+
+pub layer SpaceApi.Live: SpaceApi needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Caller, freeflow.Runs, freeflow.Happs } {
+    fn space_mine() -> std.Vec<Space> fails { rpcbin.Fault } {
+        let me = freeflow.name_of(rpcbin.Caller.who())
+        let all = [freeflow.space_of(k) for k in store.all<freeflow.KeptSpace>()? if freeflow.right_in(k.access, me) is .Some(_)]
+        all.sort_by() { a, b => std.text.cmp(a.name.lower(), b.name.lower()) }
+        all
+    }
+    fn space_make(req: SpaceCreateReq) -> Space fails { rpcbin.Fault } {
+        let me = freeflow.name_of(rpcbin.Caller.who())
+        if me == "" { fail freeflow.denied("Nobody can say who you are, so this space would be of nobody") }
+        let k = freeflow.KeptSpace {
+            name: good_name(req.name)?, description: good_about(req.description)?, services: good_services(req.services)?
+            icon: good_icon(req.theme.icon)?, color: good_color(req.theme.color)?
+            access: [freeflow.KeptAccess { who: me, right: "admin" }], start: freeflow.view_text(freeflow.empty_view())
+        }
+        freeflow.space_of(store.put(k)?)
+    }
+    fn space_change(req: SpaceUpdateReq) -> Space fails { rpcbin.Fault } {
+        let k = freeflow.space_for(req.sid, freeflow.name_of(rpcbin.Caller.who()), .Write)?
+        if req.name is .Some(x) { k.name = good_name(x)? }
+        if req.description is .Some(x) { k.description = good_about(x)? }
+        if req.services is .Some(x) { k.services = good_services(x)? }
+        if req.theme is .Some(t) { k.icon = good_icon(t.icon)?; k.color = good_color(t.color)? }
+        let new = store.put(k)?
+        freeflow.Runs.space_changed(new)
+        freeflow.space_of(new)
+    }
+    fn space_drop(sid: str) -> bool fails { rpcbin.Fault } {
+        let _ = freeflow.space_for(sid, freeflow.name_of(rpcbin.Caller.who()), .Admin)?
+        let sessions = [(s.sid ?? "").clone() for s in store.having<freeflow.KeptSession>([store.word_cell("space_sid", sid)])?]
+        for s in sessions { freeflow.Runs.stop(s, "This space was deleted") }
+        freeflow.write_off(sessions, sid)?
+        true
+    }
+    fn space_offers(sid: str) -> std.Vec<Offer> fails { rpcbin.Fault } {
+        let k = freeflow.space_for(sid, freeflow.name_of(rpcbin.Caller.who()), .Read)?
+        let out: Vec<Offer> = []
+        let list = freeflow.Happs.list()
+        if list is .Err(why) && !k.services.is_empty() { fail rpcbin.Fault { status: 1, code: -32603, text: why.clone() } }
+        for x in match list { .Ok(all) => all, .Err(_) => [] } {
+            if !k.services.contains(x.r#service) { continue }
+            // One that cannot be read is not offered; the others are.
+            if freeflow.Happs.files(x.r#service, x.happ.name) is .Ok((_, texts)) { out.push(freeflow.offer_of(x.r#service, x.happ.name, texts)) }
+        }
+        for name in freeflow.Happs.own() { if freeflow.Happs.files(freeflow.NAME, name) is .Ok((_, texts)) { out.push(freeflow.offer_of(freeflow.NAME, name, texts)) } }
+        out
+    }
+    fn space_services() -> std.Vec<str> fails { rpcbin.Fault } {
+        let out: Vec<str> = []
+        for x in match freeflow.Happs.list() { .Ok(all) => all, .Err(why) => fail rpcbin.Fault { status: 1, code: -32603, text: why.clone() } } { if !out.contains(x.r#service) { out.push(x.r#service.clone()) } }
+        out
+    }
+}
+
+priv fn good_name(x: str) -> str fails { rpcbin.Fault } {
+    let name = x.trim()
+    if name == "" { fail store.refused("name: a space needs a name") }
+    if name.len() > NAME_MOST { fail store.refused("name: at most $NAME_MOST bytes") }
+    name
+}
+
+priv fn good_about(x: str) -> str fails { rpcbin.Fault } { if x.len() > ABOUT_MOST { fail store.refused("description: at most $ABOUT_MOST bytes") }; x.trim() }
+
+/// Names of services, each once. One that does not run now is fine: it can come back.
+priv fn good_services(xs: std.Vec<str>) -> std.Vec<str> fails { rpcbin.Fault } {
+    let out: Vec<str> = []
+    for x in xs {
+        let s = x.trim()
+        if freeflow.parts_of("$s/x") is .None { fail store.refused("services: `$s` is no name of a service") }
+        if s != freeflow.NAME && !out.contains(s) { out.push(s) }
+    }
+    if out.len() > 100 { fail store.refused("services: at most 100") }
+    out
+}
+
+priv fn good_icon(x: str) -> str fails { rpcbin.Fault } { if x.len() > 60 { fail store.refused("theme: an icon has a short name") }; x.trim() }
+
+priv fn good_color(x: str) -> str fails { rpcbin.Fault } {
+    let c = x.trim().lower()
+    if c == "" { return c }
+    if c.len() == 7 && c.starts_with("#") && (try std.enc.hex_decode_vec(c[1..7])) is .Ok(_) { return c }
+    fail store.refused("theme: a color is written as #rrggbb")
+}

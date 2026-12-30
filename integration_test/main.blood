@@ -1,0 +1,238 @@
+/// The service that runs here, used as a window uses it: through hero_router, with real components of real services.
+/// `begin` makes a space and goes through a session, `go_on` takes it up after the service began again, and `clean`
+/// takes away what they made.
+namespace freeflow_integration
+
+priv const SPACE: str = "test_freeflow"
+priv const PLANNER: str = "blood_planner/planner"
+priv const PROC: str = "hero_proc/proc"
+
+/// What went wrong, in words.
+priv struct Bad { priv what: str }
+
+/// What one window has.
+priv struct Screen {
+    priv picture: happ.Picture = happ.Picture.new()
+    priv nr: u64 = 0
+    /// `session.moved`, the last one.
+    priv moved: str = ""
+    priv over: Option<str> = .None
+    priv wrong: str = ""
+    priv leave: bool = false
+}
+
+@derive(std.Json)
+priv struct Trouble { priv message: str = "" }
+@derive(std.Json)
+priv struct Answer<T> { priv result: Option<T> = .None, priv error: Option<Trouble> = .None }
+
+@derive(std.Json)
+priv struct Whole { priv nr: u64, priv picture: str }
+@derive(std.Json)
+priv struct Part { priv nr: u64, priv change: str }
+@derive(std.Json)
+priv struct Moved { priv now: str, priv back: bool, priv forward: bool, priv differs: bool }
+
+priv fn ask<T: std.Json>(domain: str, method: str, params: str) -> T needs { std.sys.Env, std.sys.Net } fails { Bad } {
+    let body = match router_client.call(router_client.router_socket(), "blood_freeflow", domain, method, params) { .Ok(b) => b, .Err(why) => fail Bad { what: "$method: $why" } }
+    let a = std.json.decode<Answer<T>>(body) catch { std.json.Bad { .. } => fail Bad { what: "$method: this answer cannot be read: $body" } }
+    if a.error is .Some(e) { fail Bad { what: e.message.clone() } }
+    let .Some(x) = a.result else { fail Bad { what: "$method: no answer: $body" } }
+    move x
+}
+
+/// Why the service refuses a call.
+priv fn refusal<T: std.Json>(domain: str, method: str, params: str) -> str needs { std.sys.Env, std.sys.Net } { try { let _ = ask<T>(domain, method, params)?; "" } catch { Bad { what } => what } }
+
+priv fn must(good: bool, what: str) needs { std.sys.Stdio } fails { Bad } { if !good { fail Bad { what: "not so: $what" } }; std.sys.Stdio.eprintln("  $what") }
+
+priv fn q(s: str) -> str { std.json.encode(s) }
+
+priv fn heard(mut s: Screen, name: str, data: str) {
+    match name {
+        "view.whole" => { let w = std.json.decode<Whole>(data) catch { std.json.Bad { .. } => { s.wrong = "view.whole: $data"; return } }; s.nr = w.nr; s.picture = happ.Picture.decode(w.picture) catch { std.Malformed { .. } => { s.wrong = "the picture cannot be read"; return } } }
+        "view.change" => {
+            let w = std.json.decode<Part>(data) catch { std.json.Bad { .. } => { s.wrong = "view.change: $data"; return } }
+            if w.nr != s.nr + 1 { s.wrong = "number ${w.nr} came after ${s.nr}"; return }
+            s.nr = w.nr
+            s.picture.apply(w.change) catch { std.Malformed { .. } => s.wrong = "change ${w.nr} does not fit" }
+        }
+        "session.moved" => s.moved = data.clone()
+        "session.over" => s.over = .Some(data.clone())
+        _ => {}
+    }
+}
+
+/// Follows a session as one window, until it is told to leave.
+priv fn look(socket: str, sid: str, screen: std.sync.Mutex<Screen>) needs { std.sys.Net, std.sys.Poll } {
+    router_client.follow(socket, "blood_freeflow", "session", "sid=$sid", { h =>
+        match h { .Event { name, data } => screen.with { mut s => heard(mut s, name, data) }, .Open => {}, .Over { why } => screen.with { mut s => if s.over is .None && !s.leave { s.over = .Some("ended: $why") } } }
+    }, { => screen.with { mut s => !s.leave && s.over is .None } })
+}
+
+priv fn shows(p: happ.Picture, text: str) -> bool { for i in 1..p.nodes.len() { if p.text(i, "pos") == text { return true } }; false }
+
+/// The act of what has this text: its own, or that of what is around it.
+priv fn act_of(p: happ.Picture, text: str) -> u64 {
+    for i in 1..p.nodes.len() {
+        if p.text(i, "pos") != text && p.text(i, "label") != text { continue }
+        let at = i
+        while at > 1 { let a = p.does(at, "@click"); if a > 0 { return a }; at = p.nodes[at].up }
+    }
+    0
+}
+
+/// Waits until the screen is so. A change can take a call to a service.
+priv fn wait(screen: std.sync.Mutex<Screen>, what: str, so: |Screen| -> bool) needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Bad } {
+    let from = std.sys.Clock.wall().ns
+    while true {
+        let (good, wrong) = screen.with { mut s => (so(s), s.wrong.clone()) }
+        let ms = (std.sys.Clock.wall().ns - from) / 1000000
+        if wrong != "" { fail Bad { what: "$what: $wrong" } }
+        if good { std.sys.Stdio.eprintln("  $what ($ms ms)"); return }
+        if ms > 20000 { fail Bad { what: "not in 20 s: $what" } }
+        std.tasks.sleep(std.time.millis(4)) ?? ()
+    }
+}
+
+priv fn deed(sid: str, d: happ.Deed) needs { std.sys.Env, std.sys.Net } fails { Bad } { let _ = ask<bool>("session", "session_act", "{\"req\":{\"sid\":${q(sid)},\"deed\":${q(d.encode())}}}")? }
+
+priv fn press(sid: str, screen: std.sync.Mutex<Screen>, text: str) needs { std.sys.Env, std.sys.Net } fails { Bad } {
+    let act = screen.with { mut s => act_of(s.picture, text) }
+    if act == 0 { fail Bad { what: "there is nothing to press with “$text”" } }
+    deed(sid, .Do { act, given: [] })?
+}
+
+priv fn read(sid: str) -> freeflow.session.Session needs { std.sys.Env, std.sys.Net } fails { Bad } { ask<freeflow.session.Session>("session", "session_read", "{\"sid\":${q(sid)}}")? }
+priv fn go(sid: str, to: str) -> str needs { std.sys.Env, std.sys.Net } fails { Bad } { ask<str>("session", "session_go", "{\"req\":{\"sid\":${q(sid)},\"where\":${q(to)}}}")? }
+priv fn spaces() -> Vec<freeflow.space.Space> needs { std.sys.Env, std.sys.Net } fails { Bad } { [s.clone() for s in ask<Vec<freeflow.space.Space>>("space", "space_mine", "{}")? if s.name.starts_with(SPACE)] }
+priv fn moved(s: Screen) -> Moved { std.json.decode<Moved>(s.moved) catch { std.json.Bad { .. } => Moved { now: "", back: false, forward: false, differs: false } } }
+priv fn words(s: freeflow.session.Session) -> str { std.text.join([x.action.clone() for x in s.steps], ", ") }
+
+/// Until the service answers through the router: after a restart that takes a moment.
+priv fn ready() needs { std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Bad } {
+    let from = std.sys.Clock.wall().ns
+    while true {
+        let why = refusal<Vec<freeflow.space.Space>>("space", "space_mine", "{}")
+        let ms = (std.sys.Clock.wall().ns - from) / 1000000
+        if why == "" { std.sys.Stdio.eprintln("  the service answers ($ms ms)"); return }
+        if ms > 20000 { fail Bad { what: "the service does not answer in 20 s: $why" } }
+        std.tasks.sleep(std.time.millis(50)) ?? ()
+    }
+}
+
+priv fn clean() needs { std.sys.Env, std.sys.Net } fails { Bad } { for s in spaces()? { let _ = ask<bool>("space", "space_drop", "{\"sid\":${q(s.sid)}}")? } }
+
+priv fn begin(screen: std.sync.Mutex<Screen>, other: std.sync.Mutex<Screen>) needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Bad } {
+    clean()?
+    let space = ask<freeflow.space.Space>("space", "space_make", "{\"req\":{\"name\":\"$SPACE\",\"description\":\"\",\"services\":[\"hero_proc\",\"blood_planner\"],\"theme\":{\"icon\":\"\",\"color\":\"\"}}}")?
+    must(spaces()?.len() == 1, "the space is in the list of who made it")?
+    let offers = [o.r#is.clone() for o in ask<Vec<freeflow.space.Offer>>("space", "space_offers", "{\"sid\":${q(space.sid)}}")?]
+    must(offers.contains(PLANNER) && offers.contains(PROC) && offers.contains("blood_freeflow/rows") && !offers.contains("hero_router/vaults"), "it offers the components of its services and the layouts, and nothing else")?
+    let begun = ask<freeflow.session.Session>("session", "session_begin", "{\"req\":{\"space_sid\":${q(space.sid)},\"view\":{\"id\":\"top\",\"is\":\"blood_freeflow/free\",\"inside\":[{\"id\":\"proc\",\"is\":\"$PROC\"},{\"id\":\"plan\",\"is\":\"$PLANNER\"}]}}}")?
+    let sid = begun.sid.clone()
+    let socket = router_client.router_socket()
+    let end: Result<(), Bad> = scope {
+        let one = fork { look(socket, sid, screen) }
+        let out: Result<(), Bad> = try { journey(space.sid, sid, screen, other)? }
+        screen.with { mut s => s.leave = true }
+        std.tasks.Task.join_ok(move one)
+        out
+    }
+    if end is .Err(e) { fail Bad { what: e.what.clone() } }
+}
+
+priv fn journey(space: str, sid: str, screen: std.sync.Mutex<Screen>, other: std.sync.Mutex<Screen>) needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Bad } {
+    wait(screen, "both components are in the picture", { s => shows(s.picture, "Planner") && shows(s.picture, "Search services, jobs, runs…") })?
+    deed(sid, .Size { key: 0, w: 1600, h: 1000 })?
+    wait(screen, "the planner shows its first page", { s => act_of(s.picture, "Projects") > 0 })?
+    must(read(sid)?.steps.len() == 1, "drawing and a size are no steps")?
+
+    press(sid, screen, "To-dos")?
+    wait(screen, "a press on To-dos is step 2, and one can go back", { s => moved(s).now == "2" && moved(s).back && !moved(s).forward })?
+    let r = read(sid)?
+    must(r.steps[1].component == "plan" && r.steps[1].action != "" && r.steps[1].after == "1", "the step says which component, and what: “${r.steps[1].action}”")?
+    must(r.steps[1].r#view.inside[1].state.contains("todos") && r.steps[1].r#view.inside[0].state == "", "the step has the page of the planner, and nothing of the other one")?
+
+    must(go(sid, "back")? == "1", "back is step 1")?
+    wait(screen, "going back shows the first page again", { s => moved(s).now == "1" && moved(s).forward && !moved(s).back })?
+    must(go(sid, "forward")? == "2", "forward is step 2 again")?
+    let _ = go(sid, "back")?
+    press(sid, screen, "Projects")?
+    wait(screen, "another press after going back is a new branch, step 3", { s => moved(s).now == "3" && !moved(s).forward })?
+    must(read(sid)?.steps[2].after == "1" && read(sid)?.steps.len() == 3, "the branch before it is still there")?
+
+    must(refusal<str>("session", "view_add", "{\"req\":{\"sid\":${q(sid)},\"component\":{\"id\":\"\",\"is\":\"hero_router/vaults\"}}}").contains("hero_router is not one of the services of this space"), "a component of a service that is not in the space is refused")?
+    let new = ask<str>("session", "view_add", "{\"req\":{\"sid\":${q(sid)},\"component\":{\"id\":\"\",\"is\":\"$PROC\"}}}")?
+    wait(screen, "another component comes into the view", { s => moved(s).now == "4" })?
+    let _ = ask<str>("session", "view_remove", "{\"req\":{\"sid\":${q(sid)},\"component\":${q(new)}}}")?
+    wait(screen, "and goes again", { s => moved(s).now == "5" })?
+    let _ = ask<str>("session", "view_set", "{\"req\":{\"sid\":${q(sid)},\"component\":\"top\",\"is\":\"blood_freeflow/sidebar\"}}")?
+    wait(screen, "another layout", { s => moved(s).now == "6" && moved(s).differs })?
+    let r = read(sid)?
+    must(r.steps[5].r#view.r#is == "blood_freeflow/sidebar" && r.steps[5].r#view.inside.len() == 2 && r.steps[5].r#view.inside[1].state.contains("projects"), "what stands in it is as it was")?
+
+    let _ = ask<bool>("session", "session_keep", "{\"sid\":${q(sid)}}")?
+    wait(screen, "this view is the start of the space now", { s => !moved(s).differs })?
+    must(spaces()?[0].start.r#is == "blood_freeflow/sidebar", "the space says so too")?
+
+    let socket = router_client.router_socket()
+    let end: Result<(), Bad> = scope {
+        let two = fork { look(socket, sid, other) }
+        let out: Result<(), Bad> = try {
+            wait(other, "a second window sees the same", { s => moved(s).now == "6" && shows(s.picture, "Planner") })?
+            press(sid, other, "To-dos")?
+            wait(screen, "what is done in one window comes to the other", { s => moved(s).now == "7" })?
+        }
+        other.with { mut s => s.leave = true }
+        std.tasks.Task.join_ok(move two)
+        out
+    }
+    if end is .Err(e) { fail Bad { what: e.what.clone() } }
+    std.sys.Stdio.eprintln("  steps: ${words(read(sid)?)}")
+}
+
+/// After the service began again.
+priv fn go_on(screen: std.sync.Mutex<Screen>) needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Bad } {
+    let all = spaces()?
+    must(all.len() == 1, "the space is still there")?
+    let space = all[0].sid.clone()
+    let mine = ask<Vec<freeflow.session.SessionCard>>("session", "session_mine", "{\"space_sid\":${q(space)}}")?
+    must(mine.len() == 1 && mine[0].steps == 7, "and its session with 7 steps, the last one “${mine[0].last}”")?
+    let sid = mine[0].sid.clone()
+    let socket = router_client.router_socket()
+    let end: Result<(), Bad> = scope {
+        let one = fork { look(socket, sid, screen) }
+        let out: Result<(), Bad> = try {
+            wait(screen, "it goes on from step 7", { s => moved(s).now == "7" && moved(s).back && shows(s.picture, "Planner") })?
+            must(go(sid, "back")? == "6", "back is step 6")?
+            wait(screen, "and the window shows it", { s => moved(s).now == "6" && moved(s).forward })?
+            press(sid, screen, "Today")?
+            wait(screen, "a press is step 8", { s => moved(s).now == "8" })?
+            let _ = ask<bool>("session", "session_drop", "{\"sid\":${q(sid)}}")?
+            wait(screen, "the window hears that the session was deleted", { s => s.over is .Some(why) && why.contains("deleted") })?
+        }
+        screen.with { mut s => s.leave = true }
+        std.tasks.Task.join_ok(move one)
+        out
+    }
+    if end is .Err(e) { fail Bad { what: e.what.clone() } }
+    clean()?
+    must(spaces()?.is_empty(), "nothing is left of it")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let screen = std.sync.Mutex.new(Screen {})
+        let other = std.sync.Mutex.new(Screen {})
+        let code = run(if args.len() > 0 { args[0].clone() } else { "" }, screen, other)
+        let _ = std.sync.Mutex.into_inner(move other)
+        let _ = std.sync.Mutex.into_inner(move screen)
+        code
+    }
+}
+
+priv fn run(what: str, screen: std.sync.Mutex<Screen>, other: std.sync.Mutex<Screen>) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    try { ready()?; match what { "begin" => begin(screen, other)?, "go_on" => go_on(screen)?, "clean" => clean()?, _ => fail Bad { what: "begin, go_on or clean" } }; 0 } catch { Bad { what: why } => { std.sys.Stdio.eprintln("WRONG: $why"); 1 } }
+}

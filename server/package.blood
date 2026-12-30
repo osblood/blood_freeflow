@@ -1,0 +1,15 @@
+/// Freeflow on a Hero: its spaces and sessions, and the components that run in them.
+Package {
+    name: "freeflow"
+    // `hero_carried_*`: services/blood_freeflow in the program, from `oschema meta`.
+    ffi: Ffi { symbols: ["mallopt", "hero_carried_*"], common: Link { c_sources: ["gen/carried.c"], include_dirs: ["gen"] } }
+    deps: [
+        Dep { name: "rpcbin" },
+        Dep { name: "command_line" },
+        Dep { name: "router_client", caps: [.Env, .Net] },
+        Dep { name: "happ", caps: [.Fs] },
+        Dep { name: "store", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] },
+    ]
+}

@@ -1,0 +1,277 @@
+/// A session that runs: its components on a stage, and what became of the step that is under way. Nothing here
+/// calls anybody: what has to be asked comes out as [[Out]], and what is heard goes in with [[take]].
+namespace freeflow
+
+/// The files of a component, or why it cannot be shown.
+pub struct Got { pub hash: str = "", pub texts: Vec<happ.Text> = [], pub title: str = "", pub layout: bool = false, pub why: str = "" }
+
+/// What a component asks of the program around it.
+pub enum Out {
+    Call { id: u64, service: str, domain: str, method: str, params: str }
+    Follow { id: u64, service: str, domain: str, args: str }
+    Leave { id: u64 }
+    /// For the computer of the person: JSON of `window.do`.
+    Window { json: str }
+    /// Another happ, by its id and an address in it.
+    Launch { from_id: str, address: str }
+}
+
+/// What a component heard.
+pub enum Heard {
+    Reply { id: u64, body: Result<str, str> }
+    Open { id: u64 }
+    Event { id: u64, name: str, data: str }
+    Over { id: u64, why: str }
+}
+
+/// One window that looks at it, with a stream of its own.
+pub struct Watcher { pub topic: str, pub name: str, pub session: Vec<u8>, pub nr: u64 = 0, pub followed: bool = false, pub since: i64 }
+
+/// What stands on the stage.
+priv struct Part {
+    priv what: str
+    priv hash: str
+    /// Why it cannot be shown. Then a line stands in its place, and its state is kept as it was.
+    priv why: str = ""
+    /// Its state as it begins: kept as "", so that a view stays small and says only what somebody chose.
+    priv first: Option<str> = .None
+    priv tried: i64 = 0
+}
+
+/// Something that was done, as long as more can come of it.
+pub struct Doing {
+    pub who: str
+    pub component: str
+    pub words: str
+    /// The step that it made, 0 for none yet.
+    pub step: u64 = 0
+    /// Its calls that are under way.
+    pub calls: Vec<u64> = []
+    pub until: i64
+}
+
+pub struct Run {
+    pub sid: str
+    /// Tells it from another time that the same session ran.
+    pub born: u64
+    pub space: str
+    pub services: Vec<str>
+    /// Who did something last. Calls to Freeflow itself are made as them.
+    pub who: rpcbin.SessionInfo
+    pub start: freeflow.space.Component
+    /// The view as it was looked at last.
+    pub looks: freeflow.space.Component
+    pub now: u64
+    /// Every step with the one before it.
+    pub ways: Vec<(u64, u64)>
+    pub stage: happ.Stage
+    pub picture: happ.Picture
+    pub watchers: Vec<Watcher> = []
+    pub doing: Option<Doing> = .None
+    pub used_at: i64
+    /// What `session.moved` said last.
+    pub said: str = ""
+    priv parts: Map<str, Part> = Map.new()
+}
+
+/// How long after the last call of a deed a change still belongs to it, in milliseconds.
+priv const LINGER_MS: i64 = 2000
+
+pub fn new_run(sid: str, born: u64, space: KeptSpace, k: KeptSession, looks: freeflow.space.Component, ways: Vec<(u64, u64)>, who: rpcbin.SessionInfo, now: i64) -> Run {
+    let stage = happ.Stage.new(now)
+    stage.session = sid.clone()
+    Run { sid: sid.clone(), born, space: (space.sid ?? "").clone(), services: space.services.clone(), who: who.clone(), start: view_of(space.start), looks: looks.clone(), now: k.now, ways: ways.clone(), stage, picture: happ.Picture.new(), used_at: now }
+}
+
+/// Whether a component of this session may call that service.
+pub fn may_reach(services: Vec<str>, service: str) -> bool { service == NAME || services.contains(service) }
+
+/// Brings the stage to `want`. What is the same goes on as it was; the rest begins anew, with the state it had.
+pub fn arrange(mut r: Run, want: freeflow.space.Component, got: Map<str, Got>, now: i64) {
+    let inside: Map<str, Vec<str>> = Map.new()
+    let all: Vec<freeflow.space.Component> = []
+    walk(want, "", 0, { c, up, _ =>
+        if up != "" { inside.push_entry(up.clone(), c.id.clone()) }
+        all.push(freeflow.space.Component { id: c.id.clone(), r#is: c.r#is.clone(), place: c.place.clone(), form: c.form.clone(), state: c.state.clone() })
+    })
+    let there = [c.id.clone() for c in all]
+    for id in r.parts.keys() { if !there.contains(id) { let _ = r.parts.remove(id); r.stage.drop(id) } }
+    for c in all {
+        let had = if find_in(r.looks, c.id) is .Some(x) { x.state.clone() } else { "" }
+        let same = if r.parts.get_view(c.id) is .Some(p) { p.what == c.r#is && p.why == "" && allowed(r, c) } else { false }
+        let first = if r.parts.get_view(c.id) is .Some(p) { (p.first ?? "").clone() } else { "" }
+        let state = if c.state == "" { first } else { c.state.clone() }
+        if same && had == c.state { r.stage.place(c.id, c.place, c.form) }
+        else if same && state != "" { r.stage.restore(c.id, state); r.stage.place(c.id, c.place, c.form) }
+        else { put_part(mut r, c, got, now) }
+    }
+    r.stage.tree(want.id, inside)
+    r.looks = want.clone()
+}
+
+priv fn allowed(r: Run, c: freeflow.space.Component) -> bool { if parts_of(c.r#is) is .Some((s, _)) { may_reach(r.services, s) } else { false } }
+
+priv fn put_part(mut r: Run, c: freeflow.space.Component, got: Map<str, Got>, now: i64) {
+    let service = if parts_of(c.r#is) is .Some((s, _)) { s } else { "" }
+    let g = if !allowed(r, c) { Got { why: "$service is not one of the services of this space" } } else { got.get_cloned(c.r#is) ?? Got { why: "Opening…" } }
+    let (why, hash) = (g.why.clone(), g.hash.clone())
+    if why == "" {
+        let f = happ.open_texts(g.texts)
+        if f.prog.problems.is_empty() { r.stage.put(c.id, move f, service, c.state, c.place, c.form) } else {
+            let p = f.prog.problems[0]
+            why = "This component cannot be read: ${p.file}:${p.line} ${p.text}"
+        }
+    }
+    if why != "" { r.stage.missing(c.id, why, c.place, c.form) }
+    r.parts.insert(c.id.clone(), Part { what: c.r#is.clone(), hash, why, first: .None, tried: now })
+}
+
+/// The components that cannot be shown and were not tried for `every` milliseconds: what they are.
+pub fn to_try(mut r: Run, now: i64, every: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in r.parts.keys() {
+        let _ = r.parts.modify(id, { mut p => if p.why != "" && now - p.tried >= every { p.tried = now; if !out.contains(p.what) { out.push(p.what.clone()) } } })
+    }
+    out
+}
+
+/// Another answer about components that could not be shown. True: one of them can be shown now, or says something else.
+pub fn try_again(mut r: Run, got: Map<str, Got>, now: i64) -> bool {
+    let changed = false
+    let all: Vec<freeflow.space.Component> = []
+    walk(r.looks, "", 0, { c, _, _ => all.push(freeflow.space.Component { id: c.id.clone(), r#is: c.r#is.clone(), place: c.place.clone(), form: c.form.clone(), state: c.state.clone() }) })
+    for c in all {
+        let was = if r.parts.get_view(c.id) is .Some(p) { p.why.clone() } else { "" }
+        if was == "" || !got.contains(c.r#is) { continue }
+        if allowed(r, c) && got.get_view(c.r#is) is .Some(g) && g.why == was { continue }
+        put_part(mut r, c, got, now)
+        changed = true
+    }
+    changed
+}
+
+/// The space has other services: what may not be there any more says so, and the others are tried again.
+pub fn reach_changed(mut r: Run, services: Vec<str>, now: i64) {
+    r.services = services.clone()
+    let all: Vec<freeflow.space.Component> = []
+    walk(r.looks, "", 0, { c, _, _ => all.push(freeflow.space.Component { id: c.id.clone(), r#is: c.r#is.clone(), place: c.place.clone(), form: c.form.clone(), state: c.state.clone() }) })
+    for c in all { if !allowed(r, c) { put_part(mut r, c, Map.new(), now) } else { let _ = r.parts.modify(c.id, { mut p => p.tried = 0 }) } }
+}
+
+/// The view as it is now: the tree, with the state of each component. After [[settle]].
+pub fn look(mut r: Run, mut first: Map<str, str>) -> freeflow.space.Component {
+    let states: Map<str, str> = Map.new()
+    for id in r.parts.keys() {
+        let had = if find_in(r.looks, id) is .Some(c) { c.state.clone() } else { "" }
+        let now = r.stage.state(id)
+        let _ = r.parts.modify(id, { mut p =>
+            if p.why != "" { states.insert(id.clone(), had.clone()); return }
+            let key = "${p.what} ${p.hash}"
+            if p.first is .None {
+                // It was only just put there: with "" this is how it begins.
+                if had == "" { first.insert(key.clone(), now.clone()) }
+                p.first = first.lookup(key)
+            }
+            states.insert(id.clone(), state_or(p.first, now))
+        })
+    }
+    let out = r.looks.clone()
+    fill(mut out, states)
+    out
+}
+
+priv fn state_or(first: Option<str>, now: str) -> str { if first is .Some(f) && f == now { "" } else { now.clone() } }
+
+priv fn fill(mut c: freeflow.space.Component, states: Map<str, str>) {
+    if states.lookup(c.id) is .Some(s) { c.state = s }
+    for i in 0..c.inside.len() { fill(mut c.inside[i], states) }
+}
+
+/// Takes what the components ask. What they may not have is refused at once, with a line that says so.
+pub fn settle(mut r: Run) -> Vec<Out> {
+    let out: Vec<Out> = []
+    // An answer can make a component ask again. It ends by itself; the number is against one that never does.
+    for _ in 0..20 {
+        let wants = r.stage.wants()
+        if wants.is_empty() { break }
+        for (part, w) in wants {
+            match w {
+                .Call { id, service, domain, method, params } => {
+                    let no = refused_call(r.services, service, domain, method)
+                    if no == "" && service == NAME && !only_looks(method) && !r.stage.by_action(id) { no = "Only an action can change the view" }
+                    if no != "" { r.stage.reply(id, .Err(no)); continue }
+                    if r.doing is .Some(d) && d.component == part && service != NAME && r.stage.by_action(id) { let e = d.clone(); e.calls.push(id); r.doing = .Some(e) }
+                    out.push(.Call { id, service: service.clone(), domain: domain.clone(), method: method.clone(), params: params.clone() })
+                }
+                .Follow { id, service, domain, args } => {
+                    if service == NAME || !may_reach(r.services, service) { r.stage.stream_end(id, no_reach(service)); continue }
+                    out.push(.Follow { id, service: service.clone(), domain: domain.clone(), args: args.clone() })
+                }
+                .Leave { id } => out.push(.Leave { id })
+                .Copy { text } => out.push(.Window { json: "{\"do\":\"copy\",\"text\":${std.json.encode(text)}}" })
+                .Save { name, text, base64 } => out.push(.Window { json: "{\"do\":\"save\",\"name\":${std.json.encode(name)},\"text\":${std.json.encode(text)},\"base64\":$base64}" })
+                .Open { address } => out.push(.Window { json: "{\"do\":\"open\",\"address\":${std.json.encode(address)}}" })
+                .Launch { address } => out.push(.Launch { from_id: part.clone(), address: address.clone() })
+                // The clipboard and the files of a person are not on this Hero.
+                .Paste { .. } | .Read { .. } => {}
+            }
+        }
+    }
+    out
+}
+
+/// The methods of Freeflow that change nothing. A query that changed the view would do so at each drawing.
+priv const LOOKS: [str; 5] = ["space_mine", "space_offers", "space_services", "session_mine", "session_read"]
+
+priv fn only_looks(method: str) -> bool { for m in LOOKS { if m == method { return true } }; false }
+
+priv fn no_reach(service: str) -> str { if service == NAME { "A component cannot follow Freeflow itself" } else { "$service is not one of the services of this space" } }
+
+/// The questions about services that every component may ask of hero_router. It has many more, also about keys and
+/// secrets: those are only for a space that has hero_router among its services.
+priv const ROUTER_READS: [str; 13] = [
+    "service_list", "service_find", "service_brief_find", "service_get", "service_openrpc", "service_markdown", "service_html",
+    "metadata_list", "metadata_get", "metadata_openrpc", "metadata_file_list", "metadata_file", "happ_list",
+]
+
+/// Why a component may not make this call, or "".
+pub fn refused_call(services: Vec<str>, service: str, domain: str, method: str) -> str {
+    if may_reach(services, service) { return "" }
+    if service == "hero_router" {
+        for m in ROUTER_READS { if domain == "services" && m == method { return "" } }
+        return "hero_router is not one of the services of this space, so a component can only ask it which services there are"
+    }
+    no_reach(service)
+}
+
+pub fn take(mut r: Run, h: Heard) {
+    match h {
+        .Reply { id, body } => r.stage.reply(id, body)
+        .Open { id } => r.stage.stream_open(id)
+        .Event { id, name, data } => r.stage.heard(id, name, data)
+        .Over { id, why } => r.stage.stream_end(id, why)
+    }
+}
+
+/// A call of a deed is answered. True: it was one, so the deed did more than look.
+pub fn answered(mut r: Run, id: u64, now: i64) -> bool {
+    let .Some(d) = r.doing else { return false }
+    if !d.calls.contains(id) { return false }
+    let e = d.clone()
+    e.calls = [x for x in d.calls if x != id]
+    e.until = now + LINGER_MS
+    r.doing = .Some(e)
+    true
+}
+
+/// Forgets a deed of which nothing more will come.
+pub fn over_and_done(mut r: Run, now: i64) { if r.doing is .Some(d) && d.calls.is_empty() && now > d.until { r.doing = .None } }
+
+pub fn doing_of(who: str, component: str, words: str, now: i64) -> Doing { Doing { who: who.clone(), component: component.clone(), words: words.clone(), until: now + LINGER_MS } }
+
+/// The step before the one that is shown, and the last one that was made after it.
+pub fn back_of(ways: Vec<(u64, u64)>, now: u64) -> u64 { for (nr, after) in ways { if nr == now { return after } }; 0 }
+pub fn forward_of(ways: Vec<(u64, u64)>, now: u64) -> u64 { let to: u64 = 0; for (nr, after) in ways { if after == now && nr > to { to = nr } }; to }
+
+/// The data of `session.moved`.
+pub fn moved_json(r: Run) -> str { "{\"now\":\"${r.now}\",\"back\":${back_of(r.ways, r.now) != 0},\"forward\":${forward_of(r.ways, r.now) != 0},\"differs\":${!same_view(r.looks, r.start)}}" }
