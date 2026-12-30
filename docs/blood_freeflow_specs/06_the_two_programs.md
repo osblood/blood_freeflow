@@ -33,7 +33,9 @@ A person signs in with their **master key**, as in the Navigator:
 
 The master key stays with hero_router of this computer. The window never sees it.
 
-After signing in there are your Heroes, with their spaces. There is nothing else: no desktop, no list of apps, no admin screens. What a person wants beyond that is a component in a space.
+hero_ledger keeps, under the key of each person, which Heroes are theirs and which one is the main one. So on any computer, after signing in, there are your Heroes, with their spaces. A Hero that you add is written there, signed by you.
+
+There is nothing else to look after: no desktop, no list of apps, no admin screens. What a person wants beyond that is a component in a space.
 
 ## How the window reaches a Hero
 

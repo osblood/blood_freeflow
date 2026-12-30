@@ -1,0 +1,40 @@
+# blood_freeflow.space — custom RPCs
+
+SpaceCreateReq = {
+  name:        str
+  description: str
+  services:    [str]
+  theme:       Theme
+}
+
+# Only what is given changes
+SpaceUpdateReq = {
+  sid:          str
+  name?:        str
+  description?: str
+  services?:    [str]
+  theme?:       Theme
+}
+
+# A component that can be put in a view
+Offer = {
+  is:      str    # "<service>/<happ>"
+  title:   str
+  line:    str    # what it is, in a few words
+  icon:    str
+  service: str
+  forms:   [str]  # card, row, column, page
+  layout:  bool   # true=it holds other components
+}
+
+service SpaceService {
+  version:     "0.1.0"
+  description: "Make, find, change and delete the spaces of a person on this Hero, and see which components a space can show."
+
+  space_mine()                        -> [Space] @readonly  # the spaces the caller may read
+  space_make(req: SpaceCreateReq)     -> Space              # the caller is its first admin
+  space_change(req: SpaceUpdateReq)   -> Space              # needs write
+  space_drop(sid: str)                -> bool               # needs admin; its sessions go too
+  space_offers(sid: str)              -> [Offer] @readonly  # the components of its services that run now, and the layouts
+  space_services()                    -> [str] @readonly    # the services of this Hero that a space can choose
+}

@@ -14,10 +14,11 @@ From then on the window opens at the home screen, after the password when the ke
 
 ## The home screen
 
-It shows your Heroes, each with its spaces.
+It shows your Heroes, each with its spaces: those that hero_ledger has under your key, and those that you added on this computer.
 
-- **Add a Hero** takes its link, or its key and pairing secret. A Hero that runs on this computer is offered there as well. None is added by itself.
-- **Remove** takes it off the list. Nothing on the Hero changes.
+- **Add a Hero** takes its link, or its key and pairing secret. The Hero on this computer, and those that its hero_router knows already, are offered there as well. None is added by itself.
+- A Hero that you add is written on hero_ledger too. When that is not possible yet, it says why, and the Hero stays on this computer.
+- **Remove** takes it off both lists. Nothing on the Hero changes.
 
 | The Hero | It shows |
 |---|---|
@@ -122,6 +123,7 @@ Each method says in plain words what it is for, as hero_reflex needs it to make 
 - [ ] a new person makes a key and signs in, and one who has a key signs in with it
 - [ ] with no Hero added, the home screen says so, and adds none by itself
 - [ ] this computer's Hero and one other Hero are added, and both show their spaces
+- [ ] a Hero that hero_ledger has under the person's key is there after signing in, without adding it
 - [ ] a new space with three components of three services works: each shows live data, and one of them changes something
 - [ ] only components of the services of the space can be added
 - [ ] one component is shown as a card, a row and a page, and looks right in each
@@ -134,5 +136,5 @@ Each method says in plain words what it is for, as hero_reflex needs it to make 
 - [ ] a press on a Hero in this network shows its result within 100 ms, without the time of the service itself
 - [ ] a Hero that stops while its space is open says so, and comes back by itself when it answers again
 - [ ] a service that stops shows one line in the place of its component. The others go on
-- [ ] another person sees neither the space nor the session
+- [ ] another person sees neither the space nor the session, and who is no admin of the Hero is refused
 - [ ] it looks right in light and dark, at 1024 by 700 and on a full screen

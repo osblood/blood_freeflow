@@ -1,0 +1,21 @@
+# blood_freeflow.session — sessions: journeys through a space, step by step
+
+# One thing that was done, and the view after it
+Step = {
+  id:        str              # unique in the session
+  after:     str              # id of the step before it; ""=the first
+  at:        otime
+  who:       str              # user_key, or "box"
+  component: str              # id of the component in which it was done; ""=the view itself
+  action:    str              # what was done, in a few words
+  view:      space:Component  # the view after it
+}
+
+# Session [rootobject]
+# A journey through a space: its members and its steps.
+Session = {
+  space_sid: str @index @ref(space:Space)
+  members:   [str]   # user_keys, or "box"
+  steps:     [Step]  # in the order they were done; a session can go more than one way
+  now:       str     # id of the step that is shown
+}

@@ -1,0 +1,35 @@
+# blood_freeflow.space — spaces: what they are about, their services, access and start
+
+# read=open it and use its components, write=also change it, admin=also change the access and delete it
+Right = "read" | "write" | "admin"
+
+Theme = {
+  icon:  str  # a name of the icon set, e.g. "home"; ""=none
+  color: str  # #rrggbb; ""=the color of the window
+}
+
+Access = {
+  who:   str    # user_key (40 hex) of a person or agent, "box" for this Hero itself, "@name" for a group
+  right: Right
+}
+
+# One component of a view, with what stands inside it
+Component = {
+  id:     str          # its name within the view
+  is:     str          # what it is: "<service>/<happ>", e.g. "hero_proc/proc"
+  place:  str          # where in the layout around it, in the words of that layout; ""=the layout chooses
+  form:   str          # card | row | column | page; ""=the layout chooses
+  state:  str          # JSON: its page, and what is chosen and filled in; ""=as it begins
+  inside: [Component]
+}
+
+# Space [rootobject]
+# A context: its components, services, access and start.
+Space = {
+  name:        str @nonblank
+  description: str           # what the space is about; the agent starts from it
+  services:    [str]         # names of the services it works with
+  theme:       Theme
+  access:      [Access]      # always at least one admin
+  start:       Component     # the view that a new session begins with
+}

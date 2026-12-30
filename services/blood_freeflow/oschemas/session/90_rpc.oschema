@@ -1,0 +1,74 @@
+# blood_freeflow.session — custom RPCs
+
+SessionBeginReq = {
+  space_sid: str
+  view?:     space:Component  # begin with this view, as of a link; ?=the start of the space
+}
+
+# A session in a list, without its steps
+SessionCard = {
+  sid:        str
+  space_sid:  str
+  begun_at:   otime
+  last_at:    otime
+  last:       str    # what was done last
+  steps:      u32
+  members:    [str]
+}
+
+# Something done in the window, for the engine that runs the view
+SessionActReq = {
+  sid:  str
+  deed: str  # JSON of happ.Deed
+}
+
+SessionGoReq = {
+  sid:   str
+  where: str  # back | forward | the id of a step
+}
+
+ViewSetReq = {
+  sid:       str
+  component: str   # id
+  is?:       str   # another page or component in its place
+  place?:    str
+  form?:     str
+  state?:    str   # JSON
+}
+
+ViewAddReq = {
+  sid:       str
+  into:      str              # id of the layout; ""=the top one
+  component: space:Component  # an id of "" gets one
+}
+
+ViewReplaceReq = {
+  sid:       str
+  component: str              # id of what goes
+  by:        space:Component
+}
+
+ViewRemoveReq = {
+  sid:       str
+  component: str  # id
+}
+
+service SessionService {
+  version:     "0.1.0"
+  description: "Begin and follow a session in a space, go back and forward in it, and change what it shows: add, set, replace or remove a component."
+
+  session_begin(req: SessionBeginReq)     -> Session
+  session_mine(space_sid: str)            -> [SessionCard] @readonly  # the caller's, the last one first
+  session_read(sid: str)                  -> Session @readonly
+  session_act(req: SessionActReq)         -> bool                     # what comes of it goes to session_watch
+  session_go(req: SessionGoReq)           -> str                      # the id of the step that is shown now
+  session_keep(sid: str)                  -> bool                     # the view of now becomes the start of the space; needs write
+  session_drop(sid: str)                  -> bool
+
+  view_set(req: ViewSetReq)               -> str  # change the state, place or form of a component; the id of the step
+  view_add(req: ViewAddReq)               -> str  # put a component in the view; the id of the component
+  view_replace(req: ViewReplaceReq)       -> str  # put another component where one stands; the id of the new one
+  view_remove(req: ViewRemoveReq)         -> str  # take a component away; the id of the step
+
+  session_watch(sid: str) -> str @sse(endpoint = "/api/session/events", emits = ["view.whole", "view.change", "session.moved", "session.over"], filter = "sid", done = "session.over") @readonly # first the whole picture, then each change
+}
