@@ -1,33 +1,68 @@
 # Components
 
-Freeflow arranges components. It adds nothing around them.
+A component is anything that is shown. A clock, a list of machines, a whole planner and a layout are the same kind of thing.
 
-## One kind
+## A tree
 
-There is one kind of component. A small clock, a list of machines and a whole planner differ only in size. What helps a person to move around in a space, such as a bar or a dock, is a component as well.
+Components stand in each other. The top one is the view.
 
-A component can change the space it is in: open another component, close one, or go to other ones. All do that in the same way.
+![A view as a tree](svg/04_tree.svg)
 
-## Where they come from
+A **layout** is a component with places for other components. It alone decides how they stand: one in the middle, many in rows, a sidebar with the rest beside it, or freely where a person puts them. Whether they can be moved and resized is also up to the layout.
 
-A component is a **happ** of a service: a screen written in hview, which the service carries inside its program. So:
+Freeflow has no arrangement of its own. The space chooses a layout as it chooses any component. Another layout can stand inside a place of the first.
 
-- each service brings its own components. Freeflow holds no list of them
-- a service that starts or stops on the Hero shows in what can be added
-- a component calls its own service, and stays live by itself
-- the same happ opens in the Blood Navigator too
+Freeflow adds no frame, card or title bar around a component. When one cannot be shown, its place says why, in one line.
 
-A component in a space is written as an address, the same as the Navigator uses:
+## Described, not programmed
+
+A component is a description in hview, the language of the happs. It is made from elements that Freeflow draws: text, buttons, tables, forms, charts. The description is read while the program runs. So:
+
+- a service brings its own components, as happs inside its program. Freeflow holds no list of them
+- an agent can write a new one while you wait, and it is shown at once
+- a component that was made this way can be kept in the space, and changed later
+- a happ opens in the Blood Navigator too
+
+A description is checked before it is shown. It can call only the services of the space.
+
+## What a component can do
+
+Every component can offer actions. An action calls a service, changes the view, or both. To change the view it can:
+
+| Change | Does |
+|---|---|
+| **set** | change the state of a component |
+| **add** | put a component in a place |
+| **replace** | put another component where one stands |
+| **remove** | take one away |
+
+A press of a person, an answer of the agent and a move with the mouse all use these four.
+
+## How one is named
 
 | Part | Example |
 |---|---|
-| the service and its happ | `hero_proc/proc` |
-| the place in it, with what it shows | `jobs`, `project?sid=ab12` |
+| a happ of a service, and the page in it | `hero_proc/proc` and `jobs` |
+| a component that was made in this space | `space/machine_costs` |
 
-## How they stand
+With its state and what stands inside it, that is all that a view keeps of a component.
 
-- A component opens at the size of what it shows.
-- Components stand beside each other, in rows, until a person moves one.
-- A person can move, resize and close each of them.
-- There is no frame, card or title bar around a component. What moves and closes it shows when the pointer is on it.
-- When a component cannot be shown, its place says why, in one line.
+## Larger elements
+
+Tables and buttons are not enough for everything. A rack of machines, a map or a timeline can be one large element, with its own drawing.
+
+Such elements come in **element libraries**. A library adds elements to those that Freeflow has. An element of a library is used like a built-in one: it has a name, properties, actions, and places for others when it needs them.
+
+```hview
+use elements machine
+
+machine.Rack nodes=q.nodes selected<=>node
+    on press: open_node(node)
+```
+
+So a small component that an agent writes can hold a large element that a team has made, and nothing in the space has to know the difference.
+
+- A library is written in Blood, in a repo of its own, and built into the window.
+- It says which elements it has and what each takes. The checker and the agent read that.
+- It uses the theme that it is given, so that it fits with the rest.
+- A window without the library says so in the place of the element.

@@ -1,6 +1,6 @@
 # Blood Freeflow
 
-Freeflow is how a person uses their Hero: it arranges components in a space, and the person talks to it.
+Freeflow is the way a person interfaces with a Hero: it shows components in a space, and the person uses them or says what they want.
 This is [hero_freeflow](https://forge.ourworld.tf/lhumina_research/hero_freeflow) as a native program in the language Blood.
 
 It is made in steps. Each step is something a person can use. **There is no code yet: this repo holds the specs.**
