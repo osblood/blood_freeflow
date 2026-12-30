@@ -52,11 +52,13 @@ pub layer SpaceApi.Live: SpaceApi needs { sql.Db, store.Place, std.sys.Clock, rp
         for name in freeflow.Happs.own() { if freeflow.Happs.files(freeflow.NAME, name) is .Ok((_, texts)) { out.push(freeflow.offer_of(freeflow.NAME, name, texts)) } }
         out
     }
-    fn space_services() -> std.Vec<str> fails { rpcbin.Fault } {
-        let out: Vec<str> = []
-        for x in match freeflow.Happs.list() { .Ok(all) => all, .Err(why) => fail rpcbin.Fault { status: 1, code: -32603, text: why.clone() } } { if !out.contains(x.r#service) { out.push(x.r#service.clone()) } }
-        out
-    }
+    fn space_services() -> std.Vec<str> fails { rpcbin.Fault } { [x.name.clone() for x in here()?] }
+    fn space_service_offers() -> std.Vec<ServiceOffer> fails { rpcbin.Fault } { here()? }
+}
+
+/// The services of this Hero that have something for a view.
+priv fn here() -> std.Vec<ServiceOffer> needs { freeflow.Happs } fails { rpcbin.Fault } {
+    match freeflow.Happs.list() { .Ok(all) => freeflow.services_in(all), .Err(why) => fail rpcbin.Fault { status: 1, code: -32603, text: why.clone() } }
 }
 
 priv fn good_name(x: str) -> str fails { rpcbin.Fault } {

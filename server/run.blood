@@ -47,6 +47,8 @@ pub struct Doing {
     pub step: u64 = 0
     /// Its calls that are under way.
     pub calls: Vec<u64> = []
+    /// One of them asks Freeflow for another view: that change is its step.
+    pub asks: bool = false
     pub until: i64
 }
 
@@ -61,13 +63,16 @@ pub struct Run {
     pub start: freeflow.space.Component
     /// The view as it was looked at last.
     pub looks: freeflow.space.Component
+    /// The view of the step that is shown, as it is kept. What `looks` has more was typed, or came by itself.
+    pub kept: freeflow.space.Component
     pub now: u64
     /// Every step with the one before it.
     pub ways: Vec<(u64, u64)>
     pub stage: happ.Stage
     pub picture: happ.Picture
     pub watchers: Vec<Watcher> = []
-    pub doing: Option<Doing> = .None
+    /// What was done and can still have an effect, the last one last.
+    pub doings: Vec<Doing> = []
     pub used_at: i64
     /// What `session.moved` said last.
     pub said: str = ""
@@ -80,7 +85,7 @@ priv const LINGER_MS: i64 = 2000
 pub fn new_run(sid: str, born: u64, space: KeptSpace, k: KeptSession, looks: freeflow.space.Component, ways: Vec<(u64, u64)>, who: rpcbin.SessionInfo, now: i64) -> Run {
     let stage = happ.Stage.new(now)
     stage.session = sid.clone()
-    Run { sid: sid.clone(), born, space: (space.sid ?? "").clone(), services: space.services.clone(), who: who.clone(), start: view_of(space.start), looks: looks.clone(), now: k.now, ways: ways.clone(), stage, picture: happ.Picture.new(), used_at: now }
+    Run { sid: sid.clone(), born, space: (space.sid ?? "").clone(), services: space.services.clone(), who: who.clone(), start: view_of(space.start), looks: looks.clone(), kept: looks.clone(), now: k.now, ways: ways.clone(), stage, picture: happ.Picture.new(), used_at: now }
 }
 
 /// Whether a component of this session may call that service.
@@ -200,7 +205,11 @@ pub fn settle(mut r: Run) -> Vec<Out> {
                     let no = refused_call(r.services, service, domain, method)
                     if no == "" && service == NAME && !only_looks(method) && !r.stage.by_action(id) { no = "Only an action can change the view" }
                     if no != "" { r.stage.reply(id, .Err(no)); continue }
-                    if r.doing is .Some(d) && d.component == part && service != NAME && r.stage.by_action(id) { let e = d.clone(); e.calls.push(id); r.doing = .Some(e) }
+                    if r.stage.by_action(id) {
+                        let of = r.doings.len()
+                        for i in 0..r.doings.len() { if r.doings[i].component == part { of = i } }
+                        if of < r.doings.len() { r.doings[of].calls.push(id); if service == NAME { r.doings[of].asks = true } }
+                    }
                     out.push(.Call { id, service: service.clone(), domain: domain.clone(), method: method.clone(), params: params.clone() })
                 }
                 .Follow { id, service, domain, args } => {
@@ -221,7 +230,7 @@ pub fn settle(mut r: Run) -> Vec<Out> {
 }
 
 /// The methods of Freeflow that change nothing. A query that changed the view would do so at each drawing.
-priv const LOOKS: [str; 5] = ["space_mine", "space_offers", "space_services", "session_mine", "session_read"]
+priv const LOOKS: [str; 6] = ["space_mine", "space_offers", "space_services", "space_service_offers", "session_mine", "session_read"]
 
 priv fn only_looks(method: str) -> bool { for m in LOOKS { if m == method { return true } }; false }
 
@@ -253,19 +262,19 @@ pub fn take(mut r: Run, h: Heard) {
     }
 }
 
-/// A call of a deed is answered. True: it was one, so the deed did more than look.
-pub fn answered(mut r: Run, id: u64, now: i64) -> bool {
-    let .Some(d) = r.doing else { return false }
-    if !d.calls.contains(id) { return false }
-    let e = d.clone()
-    e.calls = [x for x in d.calls if x != id]
-    e.until = now + LINGER_MS
-    r.doing = .Some(e)
-    true
+/// The call `id` is answered. Gives which deed made it, `.None` when it was none: a query, or a timer.
+pub fn answered(mut r: Run, id: u64, now: i64) -> Option<u64> {
+    for i in 0..r.doings.len() {
+        if !r.doings[i].calls.contains(id) { continue }
+        r.doings[i].calls.retain { x => x != id }
+        r.doings[i].until = now + LINGER_MS
+        return .Some(i)
+    }
+    .None
 }
 
-/// Forgets a deed of which nothing more will come.
-pub fn over_and_done(mut r: Run, now: i64) { if r.doing is .Some(d) && d.calls.is_empty() && now > d.until { r.doing = .None } }
+/// Forgets deeds of which nothing more will come.
+pub fn over_and_done(mut r: Run, now: i64) { r.doings.retain { d => !d.calls.is_empty() || now <= d.until } }
 
 pub fn doing_of(who: str, component: str, words: str, now: i64) -> Doing { Doing { who: who.clone(), component: component.clone(), words: words.clone(), until: now + LINGER_MS } }
 

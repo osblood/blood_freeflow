@@ -12,5 +12,13 @@ test "the forms of a happ, and a page when it names none" {
     let o = offer_of("s", "h", [happ.Text { path: "happ.otoml", text: "O:\ntitle = \"T\"\nlayout = true\n[forms.card]\nwidth = [1, 2]\n[forms.row]\n" }])
     assert o.r#is == "s/h" && o.title == "T" && o.layout && o.forms == ["card", "row"]
     let p = offer_of("s", "h", [happ.Text { path: "happ.otoml", text: "O:\n[x]\nlayout = true\n" }])
-    assert p.title == "h" && !p.layout && p.forms == ["page"]
+    assert p.title == "H" && !p.layout && p.forms == ["page"]
+}
+
+priv fn row(service: str, title: str, name: str, called: str) -> Listed { Listed { service: service.clone(), hash: "", title: title.clone(), happ: ListedHapp { name: name.clone(), title: called.clone() } } }
+
+test "what says no title gets words made from its name, and a service is there once with all it has" {
+    assert title_or("Processes", "proc") == "Processes" && title_or(" ", "project_board") == "Project board" && title_or("", "_") == "_"
+    let all = services_in([row("hero_proc", "Hero Proc", "proc", "Processes"), row("hero_proc", "Hero Proc", "terminal", ""), row("my_books", "", "main", "Books")])
+    assert all.len() == 2 && all[0].title == "Hero Proc" && all[0].components == ["Processes", "Terminal"] && all[1].title == "My books"
 }

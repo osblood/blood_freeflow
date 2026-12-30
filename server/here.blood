@@ -16,30 +16,32 @@ priv fn call_here(sid: str, who: rpcbin.SessionInfo, domain: str, method: str, p
 }
 
 @derive(std.Json)
-priv struct Of<T> { priv req: T }
-@derive(std.Json)
 priv struct OfSid { priv sid: str }
 @derive(std.Json)
 priv struct OfSpace { priv space_sid: str }
+
+/// What stands in `{"req": …}`, as JSON.
+priv fn req_of(params: str) -> str fails { std.json.Bad } { match std.json.Value.parse(params)?.get_view("req") { .Some(v) => v.encode(), .None => "null" } }
 
 /// The session that a component names has to be the one it stands in.
 priv fn own_only(own: str, sid: str) -> str fails { rpcbin.Fault } { if sid != own { fail denied("A component can only change the session it stands in") }; sid.clone() }
 
 priv fn answer_json(own: str, method: str, params: str) -> str needs { freeflow.space.SpaceApi, freeflow.session.SessionApi } fails { rpcbin.Fault, std.json.Bad } {
     // Whatever it asks for a session, it is for its own.
-    if method.starts_with("session.") && method != "session.session_mine" && method != "session.session_read" && method != "session.session_keep" { let _ = own_only(own, std.json.decode<Of<OfSid>>(params)?.req.sid)? }
+    if method.starts_with("session.") && method != "session.session_mine" && method != "session.session_read" && method != "session.session_keep" { let _ = own_only(own, std.json.decode<OfSid>(req_of(params)?)?.sid)? }
     match method {
         "space.space_mine" => std.json.encode(freeflow.space.SpaceApi.space_mine()?)
         "space.space_offers" => std.json.encode(freeflow.space.SpaceApi.space_offers(std.json.decode<OfSid>(params)?.sid)?)
         "space.space_services" => std.json.encode(freeflow.space.SpaceApi.space_services()?)
+        "space.space_service_offers" => std.json.encode(freeflow.space.SpaceApi.space_service_offers()?)
         "session.session_mine" => std.json.encode(freeflow.session.SessionApi.session_mine(std.json.decode<OfSpace>(params)?.space_sid)?)
         "session.session_read" => std.json.encode(freeflow.session.SessionApi.session_read(own_only(own, std.json.decode<OfSid>(params)?.sid)?)?)
-        "session.session_go" => std.json.encode(freeflow.session.SessionApi.session_go(std.json.decode<Of<freeflow.session.SessionGoReq>>(params)?.req)?)
+        "session.session_go" => std.json.encode(freeflow.session.SessionApi.session_go(std.json.decode<freeflow.session.SessionGoReq>(req_of(params)?)?)?)
         "session.session_keep" => std.json.encode(freeflow.session.SessionApi.session_keep(own_only(own, std.json.decode<OfSid>(params)?.sid)?)?)
-        "session.view_set" => std.json.encode(freeflow.session.SessionApi.view_set(std.json.decode<Of<freeflow.session.ViewSetReq>>(params)?.req)?)
-        "session.view_add" => std.json.encode(freeflow.session.SessionApi.view_add(std.json.decode<Of<freeflow.session.ViewAddReq>>(params)?.req)?)
-        "session.view_replace" => std.json.encode(freeflow.session.SessionApi.view_replace(std.json.decode<Of<freeflow.session.ViewReplaceReq>>(params)?.req)?)
-        "session.view_remove" => std.json.encode(freeflow.session.SessionApi.view_remove(std.json.decode<Of<freeflow.session.ViewRemoveReq>>(params)?.req)?)
+        "session.view_set" => std.json.encode(freeflow.session.SessionApi.view_set(std.json.decode<freeflow.session.ViewSetReq>(req_of(params)?)?)?)
+        "session.view_add" => std.json.encode(freeflow.session.SessionApi.view_add(std.json.decode<freeflow.session.ViewAddReq>(req_of(params)?)?)?)
+        "session.view_replace" => std.json.encode(freeflow.session.SessionApi.view_replace(std.json.decode<freeflow.session.ViewReplaceReq>(req_of(params)?)?)?)
+        "session.view_remove" => std.json.encode(freeflow.session.SessionApi.view_remove(std.json.decode<freeflow.session.ViewRemoveReq>(req_of(params)?)?)?)
         _ => fail rpcbin.Fault { status: 14, code: -32601, text: "A component cannot call $method of Freeflow" }
     }
 }

@@ -39,7 +39,7 @@ priv fn press_on(mut r: Run, text: str, nth: u64) -> str {
         let d: happ.Deed = .Do { act: p.does(i, "@click"), given: [] }
         let words = r.stage.words(d)
         let part = r.stage.deed(d) ?? ""
-        if d.is_step() { r.doing = .Some(doing_of("me", part, words, 1798761600000)) }
+        if d.is_step() { r.doings.push(doing_of("me", part, words, 1798761600000)) }
         return "$part: $words"
     }
     "nothing"
@@ -80,8 +80,8 @@ test "a call of an action belongs to what was done; one of a query does not" {
     let _ = r.stage.picture()
     let id: u64 = 0
     for o in settle(mut r) { if o is .Call { id: x, method, .. } && method == "item_sell" { id = x } }
-    assert id > 0 && answered(mut r, id, 1798761600000)
-    assert !answered(mut r, id + 1, 1798761600000)
+    assert id > 0 && answered(mut r, id, 1798761600000) is .Some(0)
+    assert answered(mut r, id, 1798761600000) is .None && answered(mut r, id + 1, 1798761600000) is .None
 }
 
 test "a component may only call the services of its space" {

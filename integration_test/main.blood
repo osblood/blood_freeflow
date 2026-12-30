@@ -1,11 +1,13 @@
 /// The service that runs here, used as a window uses it: through hero_router, with real components of real services.
-/// `begin` makes a space and goes through a session, `go_on` takes it up after the service began again, and `clean`
-/// takes away what they made.
+/// `begin` makes a space and goes through a session, `typed` takes it up after the program was killed and types
+/// something, `go_on` takes it up after a normal restart, and `clean` takes away what they made. `stranger` calls as
+/// people that this Hero does not know.
 namespace freeflow_integration
 
 priv const SPACE: str = "test_freeflow"
 priv const PLANNER: str = "blood_planner/planner"
 priv const PROC: str = "hero_proc/proc"
+priv const TYPED: str = "test_typed"
 
 /// What went wrong, in words.
 priv struct Bad { priv what: str }
@@ -82,6 +84,12 @@ priv fn act_of(p: happ.Picture, text: str) -> u64 {
     0
 }
 
+/// The first field for a text: what it writes to, and what is in it.
+priv fn field(p: happ.Picture) -> (u64, str) {
+    for i in 1..p.nodes.len() { if p.nodes[i].el == .TextInput && p.text(i, "type") != "password" && p.does(i, "@value") > 0 { return (p.does(i, "@value"), p.text(i, "value").clone()) } }
+    (0, "")
+}
+
 /// Waits until the screen is so. A change can take a call to a service.
 priv fn wait(screen: std.sync.Mutex<Screen>, what: str, so: |Screen| -> bool) needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Bad } {
     let from = std.sys.Clock.wall().ns
@@ -128,6 +136,8 @@ priv fn begin(screen: std.sync.Mutex<Screen>, other: std.sync.Mutex<Screen>) nee
     let space = ask<freeflow.space.Space>("space", "space_make", "{\"req\":{\"name\":\"$SPACE\",\"description\":\"\",\"services\":[\"hero_proc\",\"blood_planner\"],\"theme\":{\"icon\":\"\",\"color\":\"\"}}}")?
     must(spaces()?.len() == 1, "the space is in the list of who made it")?
     let offers = [o.r#is.clone() for o in ask<Vec<freeflow.space.Offer>>("space", "space_offers", "{\"sid\":${q(space.sid)}}")?]
+    let services = ask<Vec<freeflow.space.ServiceOffer>>("space", "space_service_offers", "{}")?
+    must(services.any({ s => s.name == "hero_proc" && s.title != "" && s.title != "hero_proc" && s.components.contains("Processes") }), "the services say their titles and what they have: ${std.text.join(["${s.title} (${std.text.join([c.clone() for c in s.components], ", ")})" for s in services], "; ")}")?
     must(offers.contains(PLANNER) && offers.contains(PROC) && offers.contains("blood_freeflow/rows") && !offers.contains("hero_router/vaults"), "it offers the components of its services and the layouts, and nothing else")?
     let begun = ask<freeflow.session.Session>("session", "session_begin", "{\"req\":{\"space_sid\":${q(space.sid)},\"view\":{\"id\":\"top\",\"is\":\"blood_freeflow/free\",\"inside\":[{\"id\":\"proc\",\"is\":\"$PROC\"},{\"id\":\"plan\",\"is\":\"$PLANNER\"}]}}}")?
     let sid = begun.sid.clone()
@@ -190,6 +200,74 @@ priv fn journey(space: str, sid: str, screen: std.sync.Mutex<Screen>, other: std
     }
     if end is .Err(e) { fail Bad { what: e.what.clone() } }
     std.sys.Stdio.eprintln("  steps: ${words(read(sid)?)}")
+
+    let again = [ask<freeflow.session.Session>("session", "session_begin", "{\"req\":{\"space_sid\":${q(space)}}}")?.sid.clone() for _ in 0..2]
+    let names = [c.last.clone() for c in ask<Vec<freeflow.session.SessionCard>>("session", "session_mine", "{\"space_sid\":${q(space)}}")? if again.contains(c.sid)]
+    must(names.len() == 2 && names[0] != "" && names[1] != "" && names[0] != names[1], "two sessions that began alike have other names: ${std.text.join(names, ", ")}")?
+    for x in again { let _ = ask<bool>("session", "session_drop", "{\"sid\":${q(x)}}")? }
+}
+
+/// The one session that `begin` left.
+priv fn mine_of() -> freeflow.session.SessionCard needs { std.sys.Env, std.sys.Net } fails { Bad } {
+    let all = spaces()?
+    if all.len() != 1 { fail Bad { what: "there are ${all.len()} spaces $SPACE" } }
+    let mine = ask<Vec<freeflow.session.SessionCard>>("session", "session_mine", "{\"space_sid\":${q(all[0].sid)}}")?
+    if mine.len() != 1 { fail Bad { what: "there are ${mine.len()} sessions" } }
+    mine[0].clone()
+}
+
+/// After the program was killed.
+priv fn typed(screen: std.sync.Mutex<Screen>) needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Bad } {
+    let sid = mine_of()?.sid
+    let socket = router_client.router_socket()
+    let end: Result<(), Bad> = scope {
+        let one = fork { look(socket, sid, screen) }
+        let out: Result<(), Bad> = try {
+            wait(screen, "the session is back at its last step, 7", { s => moved(s).now == "7" && moved(s).back && shows(s.picture, "Planner") })?
+            wait(screen, "there is a field for a text", { s => field(s.picture).0 > 0 })?
+            let (act, _) = screen.with { mut s => field(s.picture) }
+            deed(sid, .Text { act, nr: 1, text: TYPED, hush: false })?
+            wait(screen, "a text is typed", { s => field(s.picture).1 == TYPED })?
+            must(read(sid)?.steps.len() == 7, "and that is no step")?
+        }
+        screen.with { mut s => s.leave = true }
+        std.tasks.Task.join_ok(move one)
+        out
+    }
+    if end is .Err(e) { fail Bad { what: e.what.clone() } }
+}
+
+/// A session at the router of this Hero as somebody else, and what the service that runs says to them. The router
+/// makes such a session for a caller of another Hero too. Nobody gets a right by it, and it is closed again.
+priv fn stranger() needs { std.sys.Env, std.sys.Net, std.sys.Stdio } fails { Bad } {
+    let someone = "7e57000000000000000000000000000000000001"
+    let router = "7e57000000000000000000000000000000000000000000000000000000000001"
+    refused_as("somebody without a name", rpcbin.LocalSession { service: freeflow.NAME, anonymous: true })?
+    refused_as("a person that this Hero does not know", rpcbin.LocalSession { service: freeflow.NAME, user_key: .Some(someone) })?
+    refused_as("another Hero that this one does not know", rpcbin.LocalSession { service: freeflow.NAME, router_key: .Some(router) })?
+}
+
+priv fn said_by<T>(r: Result<T, rpcbin.Fault>) -> str { match r { .Ok(_) => "answered", .Err(rpcbin.Fault { text, .. }) => text.clone() } }
+
+priv fn refused_as(who: str, ask: rpcbin.LocalSession) needs { std.sys.Env, std.sys.Net, std.sys.Stdio } fails { Bad } {
+    let info = try { provide { rpcbin.Sessions.Remote(rpcbin.router()) } { rpcbin.Sessions.session_open_local(ask)? } } catch { rpcbin.Fault { text, .. } => fail Bad { what: "$who: hero_router gives no session: $text" } }
+    let peer = rpcbin.Peer { service: freeflow.NAME, path: rpcbin.socket_of(freeflow.NAME), session: info.rpc_session.bytes.clone() }
+    let said: Vec<str> = []
+    provide { freeflow.space.SpaceApi.Remote(peer), freeflow.session.SessionApi.Remote(peer) } {
+        said.push(said_by(try freeflow.space.SpaceApi.space_mine()))
+        said.push(said_by(try freeflow.space.SpaceApi.space_make(freeflow.space.SpaceCreateReq { name: "${SPACE}_stranger", description: "", services: [], theme: freeflow.space.Theme { icon: "", color: "" } })))
+        said.push(said_by(try freeflow.session.SessionApi.session_read("1")))
+        said.push(said_by(try freeflow.session.SessionApi.session_act(freeflow.session.SessionActReq { sid: "1", deed: "{}" })))
+    }
+    for m in freeflow.rpc_methods(freeflow.NAME) {
+        if !m.stream { continue }
+        let stream: Result<(), rpcbin.Fault> = try { let l = rpcbin.listen(peer, m.id, [("sid", "1")], "")?; rpcbin.Listening.close(move l) }
+        said.push(said_by(stream))
+    }
+    let shut = provide { rpcbin.Sessions.Remote(rpcbin.router()) } { rpcbin.Sessions.session_close(info.rpc_session) catch { rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("  the session of $who stays until it ends by itself: $text"); false } } }
+    must(!info.box && !info.admin, "hero_router says of $who: not this Hero, no admin")?
+    must(shut, "the session of $who is closed again")?
+    must(said.len() == 5 && said.all({ s => s == "Freeflow is only for the admins of this Hero for now" }), "the service refuses them 4 methods and the stream: “${said[0]}”")?
 }
 
 /// After the service began again.
@@ -205,6 +283,7 @@ priv fn go_on(screen: std.sync.Mutex<Screen>) needs { std.sys.Env, std.sys.Net, 
         let one = fork { look(socket, sid, screen) }
         let out: Result<(), Bad> = try {
             wait(screen, "it goes on from step 7", { s => moved(s).now == "7" && moved(s).back && shows(s.picture, "Planner") })?
+            wait(screen, "and what was typed is still there", { s => field(s.picture).1 == TYPED })?
             must(go(sid, "back")? == "6", "back is step 6")?
             wait(screen, "and the window shows it", { s => moved(s).now == "6" && moved(s).forward })?
             press(sid, screen, "Today")?
@@ -234,5 +313,5 @@ pub fn main() -> u8 {
 }
 
 priv fn run(what: str, screen: std.sync.Mutex<Screen>, other: std.sync.Mutex<Screen>) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
-    try { ready()?; match what { "begin" => begin(screen, other)?, "go_on" => go_on(screen)?, "clean" => clean()?, _ => fail Bad { what: "begin, go_on or clean" } }; 0 } catch { Bad { what: why } => { std.sys.Stdio.eprintln("WRONG: $why"); 1 } }
+    try { ready()?; match what { "begin" => begin(screen, other)?, "typed" => typed(screen)?, "go_on" => go_on(screen)?, "stranger" => stranger()?, "clean" => clean()?, _ => fail Bad { what: "begin, typed, go_on, stranger or clean" } }; 0 } catch { Bad { what: why } => { std.sys.Stdio.eprintln("WRONG: $why"); 1 } }
 }

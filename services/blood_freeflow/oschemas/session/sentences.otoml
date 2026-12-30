@@ -4,7 +4,7 @@ O:
 format      = "hero.sentences/1"
 module      = "blood_freeflow"
 domain      = "session"
-source_hash = "sha256:9d9bcfbb7fa62b2633848d9c365bf6078049e191ee491d7c33dd177eb6ee63a7"
+source_hash = "sha256:5cfe9edcd6bdc4a1c017644429f979810ae37d24385f610dccc89bb3d6bac19d"
 
 sentences = [
   "Go back",

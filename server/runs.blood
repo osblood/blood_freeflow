@@ -111,8 +111,9 @@ pub layer Runs.On(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, fol
             let .Some(r) = a.runs.remove(sid) else { return Result.Err(closed()) }
             r.used_at = now
             r.who = who.clone()
-            r.doing = .None
+            r.doings = []
             r.now = nr
+            r.kept = v.clone()
             arrange(mut r, v, got, now)
             let out = draw(mut r, mut a.first)
             tell_moved(mut r)
@@ -174,9 +175,11 @@ priv fn deed_in(mut r: Run, mut first: Map<str, str>, who: rpcbin.SessionInfo, d
     let before = r.looks.clone()
     let words = r.stage.words(d)
     let part = r.stage.deed(d) ?? ""
-    if d.is_step() { r.doing = .Some(doing_of(name_of(who), part, words, now)) }
+    if d.is_step() { r.doings.push(doing_of(name_of(who), part, words, now)) }
+    let of = r.doings.len()
     let out = draw(mut r, mut first)
-    follow_up(mut r, before)?
+    // Typing and scrolling are none, also when something was pressed a moment ago.
+    if d.is_step() && of > 0 { caused(mut r, before, of - 1)? }
     tell_moved(mut r)
     out
 }
@@ -189,8 +192,8 @@ priv fn change_in(mut r: Run, mut first: Map<str, str>, who: rpcbin.SessionInfo,
     arrange(mut r, to, got, now)
     let out = draw(mut r, mut first)
     let nr = add_step(mut r, name_of(who), done.id, done.words)?
-    // The press that asked for this is this step.
-    r.doing = .None
+    // When a component asked for this, then what was pressed in it is this step.
+    for i in 0..r.doings.len() { if r.doings[i].asks { r.doings[i].asks = false; if r.doings[i].step == 0 { r.doings[i].step = nr } } }
     tell_moved(mut r)
     (done.id.clone(), nr, out)
 }
@@ -200,6 +203,7 @@ priv fn looks_now(all: std.sync.Mutex<AllRuns>, sid: str) -> freeflow.space.Comp
     let now: Option<freeflow.space.Component> = all.with { mut a => if a.runs.get_view(sid) is .Some(r) { .Some(r.looks.clone()) } else { .None } }
     if now is .Some(v) { return v }
     let k = store.get<KeptSession>(sid)?
+    if k.typed != "" { return view_of(k.typed) }
     for s in steps_of(sid)? { if s.nr == k.now { return view_of(s.looks) } }
     empty_view()
 }
@@ -214,6 +218,8 @@ priv fn start(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows
     let steps = steps_of(sid)?
     let looks = empty_view()
     for s in steps { if s.nr == k.now { looks = view_of(s.looks) } }
+    let kept = looks.clone()
+    if k.typed != "" { looks = view_of(k.typed) }
     let ways = [(s.nr, s.after) for s in steps]
     let got = fetch(whats_of(looks))
     let now = millis()
@@ -222,6 +228,7 @@ priv fn start(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows
         if a.runs.contains(sid) { return [] }
         a.born += 1
         let r = new_run(sid, a.born, space, k, looks, ways, who, now)
+        r.kept = kept.clone()
         arrange(mut r, looks, got, now)
         let out = draw(mut r, mut a.first)
         r.said = moved_json(r)
@@ -270,24 +277,39 @@ priv fn add_step(mut r: Run, who: str, component: str, words: str) -> u64 needs 
     let nr = write_step(r.sid, who, component, words, view_text(r.looks))?
     r.ways.push((nr, before))
     r.now = nr
+    r.kept = r.looks.clone()
     nr
 }
 
-/// The view is another one than `before`: when somebody did something, that is a step. What comes a moment later of
-/// the same deed belongs to that step. Anything else, such as what was typed, goes with the next one.
-priv fn follow_up(mut r: Run, before: freeflow.space.Component) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+/// Deed `i` was just done, or a call of it was answered. When the view is another one than `before`, that is a step:
+/// its first change makes the step, and what it changes later belongs to it. A deed that changes nothing in the view,
+/// such as one that only fetches again, is none.
+priv fn caused(mut r: Run, before: freeflow.space.Component, i: u64) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     if same_view(before, r.looks) { return }
-    make_step(mut r)?
+    if r.doings[i].step != 0 { return rewrite(mut r)? }
+    let d = r.doings[i].clone()
+    r.doings[i].step = add_step(mut r, d.who, d.component, d.words)?
 }
 
-priv fn make_step(mut r: Run) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
-    let .Some(d) = r.doing else { return }
-    let d = d.clone()
-    if d.step == 0 {
-        d.step = add_step(mut r, d.who, d.component, d.words)?
-        r.doing = .Some(d)
-    } else if d.step == r.now { write_looks(r.sid, d.step, view_text(r.looks))? }
+/// The view changed by itself: a timer, a stream or a query did it. That never makes a step. A moment after one it
+/// still belongs to it; later it is only on the screen, like what was typed, and goes with the next step.
+priv fn by_itself(mut r: Run, before: freeflow.space.Component) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    if !same_view(before, r.looks) && r.doings.any({ d => d.step == r.now }) { rewrite(mut r)? }
 }
+
+/// The step that is shown has the view of now. A deed is only known as long as nobody went to another step.
+priv fn rewrite(mut r: Run) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    write_looks(r.sid, r.now, view_text(r.looks))?
+    r.kept = r.looks.clone()
+}
+
+/// Keeps what is on the screen and in no step, such as a text that somebody was typing: before a session is put away.
+priv fn keep_typed(r: Run) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } {
+    write_typed(r.sid, r.now, if same_view(r.kept, r.looks) { "" } else { view_text(r.looks) }) catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("session ${r.sid}: what was typed is not kept: $text") }
+}
+
+/// The same for all sessions, when the program stops.
+pub fn keep_all_typed(all: std.sync.Mutex<AllRuns>) needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } { all.with { mut a => a.runs.for_each({ _, r => keep_typed(r) }) } }
 
 priv fn send_out(jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, live: std.sync.Mutex<Set<str>>, out: Vec<Send>) {
     for o in out {
@@ -304,11 +326,6 @@ priv fn put_down(r: Run, live: std.sync.Mutex<Set<str>>, why: str) needs { rpcbi
     let mine = "${r.born}."
     live.with { mut l => for k in l.items() { if k.starts_with(mine) { let _ = l.remove(k) } } }
     for w in r.watchers { rpcbin.Live.finish(w.topic, "session.over", "{\"why\":${std.json.encode(why)}}") }
-}
-
-/// Whether an answer says that it was done.
-priv fn went_well(body: Result<str, str>) -> bool {
-    match body { .Ok(text) => { let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return false }; v.get_view("error") is .None || v.get_view("error") is .Some(.Null) }, .Err(_) => false }
 }
 
 /// Makes the calls. Many of these run.
@@ -379,7 +396,7 @@ pub fn keep(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows: 
                 let .Some(r) = a.runs.remove(sid) else { continue }
                 turn(mut r, mut a.first, batch, bus, now, mut out) catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("session $sid: $text") }
                 for w in to_try(mut r, now, RETRY_MS) { broken.push((sid.clone(), w.clone())) }
-                if r.watchers.is_empty() && now - r.used_at > IDLE_MS { put_down(r, live, "") } else { a.runs.insert(sid.clone(), move r) }
+                if r.watchers.is_empty() && now - r.used_at > IDLE_MS { keep_typed(r); put_down(r, live, "") } else { a.runs.insert(sid.clone(), move r) }
             }
         }
         send_out(jobs, follows, live, out)
@@ -393,28 +410,31 @@ pub fn keep(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, follows: 
 
 /// One session, one time around.
 priv fn turn(mut r: Run, mut first: Map<str, str>, batch: Vec<News>, bus: std.sync.Mutex<rpcbin.BusState>, now: i64, mut out: Vec<Send>) needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Live } fails { rpcbin.Fault } {
-    let before = r.looks.clone()
     let heard = false
-    let did = false
+    // First the answers that a deed waits for, each by itself: what one of them changes, that deed did.
+    for n in batch {
+        if n is .Heard { sid, born, what } && sid == r.sid && born == r.born && what is .Reply { id, .. } && answered(mut r, id, now) is .Some(i) {
+            let before = r.looks.clone()
+            take(mut r, what)
+            for s in draw(mut r, mut first) { out.push(s.clone()) }
+            caused(mut r, before, i)?
+        }
+    }
+    // Then all that nobody did. An answer that was brought already is not known any more, so it is not brought twice.
+    let before = r.looks.clone()
     for n in batch {
         if n is .Shut { sid, topic } && sid == r.sid {
             rpcbin.Live.finish(topic, "session.over", "{\"why\":\"You may not use Freeflow on this Hero any more\"}")
             r.watchers.retain { w => w.topic != topic }
         }
         if n is .Refused { sid, text } && sid == r.sid { r.stage.notify(text, "warning"); heard = true }
-        if n is .Heard { sid, born, what } && sid == r.sid && born == r.born {
-            heard = true
-            if what is .Reply { id, body } && answered(mut r, id, now) && went_well(body) { did = true }
-            take(mut r, what)
-        }
+        if n is .Heard { sid, born, what } && sid == r.sid && born == r.born { heard = true; take(mut r, what) }
     }
     let ticked = r.stage.tick(now)
     if heard || ticked || r.stage.dirty() {
         for s in draw(mut r, mut first) { out.push(s.clone()) }
-        follow_up(mut r, before)?
+        by_itself(mut r, before)?
     }
-    // It changed something at a service, and not in the view: that is a step too.
-    if did && r.doing is .Some(d) && d.step == 0 { make_step(mut r)? }
     over_and_done(mut r, now)
     greet(mut r, bus, now)
     tell_moved(mut r)

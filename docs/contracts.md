@@ -102,7 +102,7 @@ for c in ui.inside key c.id
 - `ui.inside` is a list of `{id, place, form, title, forms}`: what stands in this component, in order. `forms` are the names of the forms that it has.
 - `Inside` draws the component with that id. The window tells the engine how large it became, and that component sees it as `ui.width` and `ui.height`; its form is `ui.form`. Without `height` it is as high as what is in it, and sees the height of the place around.
 - An `Inside` with an id that is not there, or whose component cannot run, shows one line that says why.
-- What moves and closes it shows only while the pointer is on it: a rim, and a small bar on its upper edge. They stand 8 to 16 points outside it when `x` and `y` are 16 or more, so leave 16 points around a component in a free layout.
+- What moves and closes it shows only while the pointer is on it: a rim, 8 points from it, and a small bar above it. They stand in 16 points around the component, so they lie on nothing in it. In a `Stack`, leave these 16 points free around it. Where there is no such room, and everywhere outside a `Stack`, the component gives them from its own height: 16 above when it can be moved or closed, 16 below when it can be resized. So make the gap above such a component 16 smaller. At the sides the rim then lies on its edge: leave a little room there.
 - `movable` and `resizable` are for an `Inside` in a `Stack` with `x=` and `y=`. While it is carried, nothing is said; `moved` comes when it is dropped. It stays there until the layout gives it another place, at most three seconds.
 - `x`, `y`, `width`, `height` of `moved` are parts of the whole component that has the layout in it: times `ui.width` and `ui.height` they are points.
 - An `Inside` of the window itself, for which `App.show` was not called yet, draws nothing.
@@ -182,7 +182,7 @@ Each window has a stream of its own, and its numbers begin at 1. To open it agai
 
 ## When a component crashes
 
-- A trap in Blood, such as an index out of bounds, ends the whole program, also when it is in a task of its own. `catch` does not see it. A happ that is wrong gives a line that says so; a trap is only a mistake in the engine.
+- A trap in Blood, such as an index out of bounds, ends the whole program, also when it is in a task of its own. `catch` does not see it. A happ that is wrong gives a line that says so. A trap is a mistake in our own code, which an odd happ or answer can bring out.
 - hero_proc starts the program again after a second. Windows open their stream again and get the session at its last step. It gives up after 10 times in a row in which the program did not run for 30 seconds.
 
 ## Asked of the engine

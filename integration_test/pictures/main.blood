@@ -12,9 +12,13 @@ impl ui.App<happ_draw.Msg> for Shown {
 priv const SCENES: [str; 1] = ["session"]
 
 priv fn read() -> happ.Picture needs { std.sys.Env, std.sys.Fs } {
-    let text = std.sys.Fs.read_text(std.sys.Env.var("PICTURE") ?? "") catch { _ => "" }
-    happ.Picture.decode(text) catch { std.Malformed { .. } => { let p = happ.Picture.new(); p.say(1, 7, "PICTURE is not the text of a picture"); p } }
+    let file = std.sys.Env.var("PICTURE") ?? ""
+    let text = std.sys.Fs.read_text(file) catch { std.sys.IoError { kind, .. } => return saying("PICTURE=$file: $kind"), std.Malformed { .. } => return saying("$file is not text") }
+    happ.Picture.decode(text) catch { std.Malformed { .. } => saying("$file is not the text of a picture") }
 }
+
+/// A picture with only this line, for who looks at what came out.
+priv fn saying(why: str) -> happ.Picture { let p = happ.Picture.new(); p.say(1, 7, why); p }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {

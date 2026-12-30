@@ -27,6 +27,13 @@ Offer = {
   layout:  bool   # true=it holds other components
 }
 
+# A service that a space can choose
+ServiceOffer = {
+  name:       str
+  title:      str    # as it calls itself; words made from its name when it says nothing
+  components: [str]  # the titles of what it has for a view
+}
+
 service SpaceService {
   version:     "0.1.0"
   description: "Make, find, change and delete the spaces of a person on this Hero, and see which components a space can show."
@@ -36,5 +43,6 @@ service SpaceService {
   space_change(req: SpaceUpdateReq)   -> Space              # needs write
   space_drop(sid: str)                -> bool               # needs admin; its sessions go too
   space_offers(sid: str)              -> [Offer] @readonly  # the components of its services that run now, and the layouts
-  space_services()                    -> [str] @readonly    # the services of this Hero that a space can choose
+  space_services()                    -> [str] @readonly    # the names of the services of this Hero that a space can choose
+  space_service_offers()              -> [ServiceOffer] @readonly  # the same services, with their titles and what they have
 }

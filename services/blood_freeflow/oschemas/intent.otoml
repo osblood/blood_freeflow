@@ -3,7 +3,7 @@ format  = "hero.intent/1"
 level   = "module"
 module  = "blood_freeflow"
 summary = "Spaces in which people and agents work with the services of a Hero: what is shown, how it stands, and a journey in which one can go back and forward"
-source_hash = "sha256:ab16951f71c54c08efe44fb8aa92d8b9c4ae5cabf8b48844e108fd18f6df7a31"
+source_hash = "sha256:f87bbb4a01908c84f1c0a608d25e71984b42ce0f3e947c5eb58532f1ec19dc38"
 
 purposes = [
   "make a space for the renovation of the house",

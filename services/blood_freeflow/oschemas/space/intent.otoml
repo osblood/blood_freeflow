@@ -4,7 +4,7 @@ level   = "domain"
 module  = "blood_freeflow"
 domain  = "space"
 summary = "The spaces of a person on this Hero: make, find, change and delete them, and see which components a space can show."
-source_hash = "sha256:e0a7565cd764130f4b456835f1182fd35ecbff610ed94887fbbbd68c6d7c767e"
+source_hash = "sha256:d0570db76cafc86c888791d077150987e22021eb62d00ee7d683bd6b48c67c05"
 
 purposes = [
   "Make a new space for my family",
@@ -88,4 +88,15 @@ purposes = [
   "Can a space on this Hero use the planner",
   "What does this Hero have to build a space from",
   "List the names of services a space may choose",
+]
+
+[[method]]
+name    = "space_service_offers"
+summary = "The services that a space can choose, with their titles and components"
+purposes = [
+  "Show the services for a new space by their titles",
+  "What is the title of a service that a space can choose",
+  "Which components does each service bring to a space",
+  "Choose services for a space by what they are called",
+  "Which service has the component Processes",
 ]

@@ -9,16 +9,19 @@ let all = ui.inside.transformList(i, c, c.merge({rank=rank(c, i)})).sortBy(c, c.
 action close(id: string) = call blood_freeflow.session.view_remove(req={sid=ui.session, component=id})
     on err: toast danger err.message
 
+# A component that can be closed keeps 16 points above it for that itself. They count as the space before it.
+let edge = ui.width < 1200 ? 4 : 6
+
 if size(all) == 0
     Column width="fill" height="fill" align=center justify=center gap=1.5
         Text "Nothing here yet" size=17 weight=medium
         Text "Add a component to begin." tone=mut
 elif size(all) == 1
-    Column width="fill" height="fill" pad=(ui.width < 1200 ? 4 : 6)
+    Column width="fill" height="fill" pad_x=edge pad_top=(edge - 4) pad_bottom=edge
         Inside all[0].id width="fill" height="fill" closable=true
             on closed: close(id=all[0].id)
 else
-    Scroll width="fill" height="fill" gap=(ui.width < 1200 ? 8 : 10) pad=(ui.width < 1200 ? 4 : 6)
+    Scroll width="fill" height="fill" gap=edge pad_x=edge pad_top=(edge - 4) pad_bottom=edge
         for c in all key c.id
             Inside c.id width="fill" closable=true
                 on closed: close(id=c.id)

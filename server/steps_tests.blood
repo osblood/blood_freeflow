@@ -1,0 +1,130 @@
+/// What becomes a step and what does not, with a database in memory and answers that the test gives itself.
+namespace freeflow
+
+priv const SHOP: str = "view main \"Shop\"\nstate page: string = \"all\" route\nstate find: string = \"\"\nstate beats: int = 0\nquery rows = shop.stock.item_list(kind=page)\naction sell = call shop.stock.item_sell(id=\"7\")\n    on ok: reload rows\naction pay = call shop.stock.item_pay(id=\"7\")\n    on ok: set page = \"paid\"\nevery 5s: set beats = beats + 1\nColumn\n    TextInput value<=>find placeholder=\"Find\"\n    Button \"Again\"\n        on click: reload rows\n    Button \"Old ones\"\n        on click: set page = \"old\"\n    Button \"Sell\"\n        on click: sell()\n    Button \"Pay\"\n        on click: pay()\n    Text page\n"
+priv const NOW: i64 = 1798761600000
+
+priv layer Quiet: rpcbin.Live {
+    fn publish(topic: str, name: str, json: str) {}
+    fn finish(topic: str, name: str, json: str) {}
+}
+
+priv fn me() -> rpcbin.SessionInfo { rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: [] }, box: true, ends_at: rpcbin.Time { secs: 0 } } }
+priv fn shop() -> Map<str, Got> { let m: Map<str, Got> = Map.new(); m.insert("shop/shop", Got { hash: "h", texts: [happ.Text { path: "views/main.hview", text: SHOP.clone() }], title: "Shop", layout: true }); m }
+priv fn shop_view() -> freeflow.space.Component { freeflow.space.Component { id: "top", r#is: "shop/shop" } }
+
+/// A session with its first step, that runs.
+priv fn begun() -> Run needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault, sql.Error } {
+    store.make_tables()?
+    open_kept()?
+    let space = store.put(KeptSpace { name: "test_shop", services: ["shop"], start: view_text(shop_view()) })?
+    let k = write_session(space.sid ?? "", "box", view_text(shop_view()), "Opened test_shop")?
+    let r = new_run(k.sid ?? "", 1, space, k, shop_view(), [(1, 0)], me(), NOW)
+    arrange(mut r, shop_view(), shop(), NOW)
+    r
+}
+
+/// Lets the time pass, and answers each call the first time around.
+priv fn pass(mut r: Run, mut first: Map<str, str>, sends: Vec<Send>, now: i64) -> Vec<str> needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Live } fails { rpcbin.Fault } {
+    let bus = rpcbin.Bus.new()
+    let asked: Vec<str> = []
+    let todo = sends.clone()
+    let end: Result<(), rpcbin.Fault> = try {
+        for _ in 0..5 {
+            let batch: Vec<News> = []
+            for s in todo { if s is .Call { job } && job is .Call { id, method, .. } { asked.push(method.clone()); batch.push(.Heard { sid: r.sid.clone(), born: 1, what: .Reply { id, body: .Ok("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[]}") } }) } }
+            todo = []
+            turn(mut r, mut first, batch, bus.state, now, mut todo)?
+        }
+    }
+    rpcbin.Bus.close(move bus)
+    if end is .Err(rpcbin.Fault { text, .. }) { fail missing(text) }
+    asked
+}
+
+priv fn press_in(mut r: Run, mut first: Map<str, str>, text: str, now: i64) -> Vec<str> needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Live } fails { rpcbin.Fault } {
+    let act: u64 = 0
+    for i in 1..r.picture.nodes.len() { if r.picture.text(i, "pos") == text { act = r.picture.does(i, "@click") } }
+    if act == 0 { fail missing("nothing to press: $text") }
+    let sends = deed_in(mut r, mut first, me(), .Do { act, given: [] }, now)?
+    pass(mut r, mut first, sends, now)?
+}
+
+priv fn type_in(mut r: Run, mut first: Map<str, str>, text: str, now: i64) needs { sql.Db, store.Place, std.sys.Clock, rpcbin.Live } fails { rpcbin.Fault } {
+    let act: u64 = 0
+    for i in 1..r.picture.nodes.len() { if r.picture.nodes[i].el == .TextInput { act = r.picture.does(i, "@value") } }
+    let sends = deed_in(mut r, mut first, me(), .Text { act, nr: 1, text: text.clone(), hush: false }, now)?
+    let _ = pass(mut r, mut first, sends, now)?
+}
+
+test "only what changes the view is a step: not what fetches again, not a timer, not typing" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(NAME, 0), Quiet } {
+        let r = begun()?
+        let first: Map<str, str> = Map.new()
+        assert pass(mut r, mut first, [], NOW)? == ["item_list"]
+        assert press_in(mut r, mut first, "Again", NOW)? == ["item_list"]
+        assert press_in(mut r, mut first, "Sell", NOW)? == ["item_sell", "item_list"]
+        type_in(mut r, mut first, "nail", NOW + 100)?
+        assert steps_of(r.sid)?.len() == 1 && r.looks.state.contains("nail")
+        // The timer beats while "Sell" can still have an effect, and later.
+        let _ = pass(mut r, mut first, [], NOW + 5100)?
+        assert steps_of(r.sid)?.len() == 1 && r.looks.state.contains("\"beats\":1")
+        let _ = press_in(mut r, mut first, "Old ones", NOW + 5200)?
+        assert steps_of(r.sid)?.len() == 2 && r.now == 2
+        // What an answer changes, the press did that asked for it.
+        assert press_in(mut r, mut first, "Pay", NOW + 9000)? == ["item_pay", "item_list"]
+        let all = steps_of(r.sid)?
+        assert all.len() == 3 && all[2].action == "Pay" && view_of(all[2].looks).state.contains("paid") && view_of(all[2].looks).state.contains("nail")
+        assert store.get<KeptSession>(r.sid)?.last == "Pay"
+    }
+}
+
+test "a second press does not take the answer of the first" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(NAME, 0), Quiet } {
+        let r = begun()?
+        let first: Map<str, str> = Map.new()
+        let _ = pass(mut r, mut first, [], NOW)?
+        let act: u64 = 0
+        for i in 1..r.picture.nodes.len() { if r.picture.text(i, "pos") == "Pay" { act = r.picture.does(i, "@click") } }
+        let slow = deed_in(mut r, mut first, me(), .Do { act, given: [] }, NOW)?
+        let _ = press_in(mut r, mut first, "Again", NOW + 10)?
+        assert steps_of(r.sid)?.len() == 1
+        let _ = pass(mut r, mut first, slow, NOW + 20)?
+        let all = steps_of(r.sid)?
+        assert all.len() == 2 && all[1].action == "Pay"
+    }
+}
+
+test "what was typed is kept with the session, and goes when a step has it or another one is shown" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(NAME, 0), Quiet } {
+        let r = begun()?
+        let first: Map<str, str> = Map.new()
+        let _ = pass(mut r, mut first, [], NOW)?
+        keep_typed(r)
+        assert store.get<KeptSession>(r.sid)?.typed == ""
+        type_in(mut r, mut first, "nail", NOW)?
+        keep_typed(r)
+        let k = store.get<KeptSession>(r.sid)?
+        assert view_of(k.typed).state.contains("nail") && k.steps == 1
+        // It comes back with it.
+        let again = new_run(r.sid, 1, store.get<KeptSpace>(k.space_sid)?, k, view_of(k.typed), [(1, 0)], me(), NOW)
+        arrange(mut again, view_of(k.typed), shop(), NOW)
+        let _ = pass(mut again, mut first, [], NOW)?
+        assert again.looks.state.contains("nail")
+        write_now(r.sid, 1)?
+        assert store.get<KeptSession>(r.sid)?.typed == ""
+        write_typed(r.sid, 7, "of another step")?
+        assert store.get<KeptSession>(r.sid)?.typed == ""
+        write_typed(r.sid, 1, "x")?
+        let _ = write_step(r.sid, "box", "top", "", "y")?
+        let k = store.get<KeptSession>(r.sid)?
+        assert k.typed == "" && k.last == "Opened test_shop" && k.steps == 2
+    }
+}
+
+test "sessions with the same words are told apart, the oldest without a number" {
+    let card = freeflow.session.SessionCard { sid: "3", space_sid: "1", begun_at: rpcbin.Time { secs: 9 }, last_at: rpcbin.Time { secs: 9 }, last: "Opened Shop", steps: 1, members: [] }
+    let cards: Vec<freeflow.session.SessionCard> = [card.clone(), freeflow.session.SessionCard { sid: "2", ..card.clone() }, freeflow.session.SessionCard { sid: "4", last: "Pay", ..card.clone() }]
+    tell_apart(mut cards)
+    assert [c.last.clone() for c in cards] == ["Opened Shop", "Opened Shop (2)", "Pay"]
+}

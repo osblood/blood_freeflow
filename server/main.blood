@@ -66,6 +66,8 @@ priv fn serve_with(server: rpcbin.Server, socket: str, bus: rpcbin.Bus, state: s
                 })
             }
             let code = provide { App } { rpcbin.serve_until_told(server, bus, watch) }
+            // What somebody was typing is there again after the next start.
+            keep_all_typed(all)
             // Then every task comes to its end.
             live.with { mut l => l.clear() }
             over.store(true, .Release)

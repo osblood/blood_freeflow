@@ -28,9 +28,11 @@ pub struct KeptSession {
     pub members: Vec<str> = []
     /// The number of the step that is shown.
     pub now: u64 = 0
-    /// How many steps were made, and what the last one did.
+    /// How many steps were made, and what the last one did that has words.
     pub steps: u64 = 0
     pub last: str = ""
+    /// The view of now when it has more than the step that is shown, such as a text that was typed. Else "".
+    pub typed: str = ""
 }
 
 @derive(store.Obin, std.Json)
@@ -91,7 +93,7 @@ impl store.Rules for KeptStep {}
 
 /// Opens the rows; called at the start. `shape` gets another word when a type above changes.
 pub fn open_kept() needs { sql.Db, store.Place, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault } {
-    if store.open(store.Domain { name: DOMAIN, oschema: 7, shape: "1", kinds: ["space", "session", "step"], fields: index_columns() })? {
+    if store.open(store.Domain { name: DOMAIN, oschema: 7, shape: "2", kinds: ["space", "session", "step"], fields: index_columns() })? {
         store.index_all<KeptSpace>()?
         store.index_all<KeptSession>()?
         store.index_all<KeptStep>()?
@@ -135,6 +137,31 @@ pub fn card_of(k: KeptSession) -> freeflow.session.SessionCard {
     freeflow.session.SessionCard { sid: (k.sid ?? "").clone(), space_sid: k.space_sid.clone(), begun_at: secs_of(k.made_at), last_at: secs_of(k.changed_at), last: k.last.clone(), steps: k.steps.to_u32(), members: k.members.clone() }
 }
 
+/// The sessions of a list, each with words of its own: what was done last in it that has words. When that is the same in
+/// more than one, all but the oldest get a number.
+pub fn cards_of(all: Vec<KeptSession>) -> Vec<freeflow.session.SessionCard> needs { sql.Db, store.Place } fails { rpcbin.Fault } {
+    let out: Vec<freeflow.session.SessionCard> = []
+    for k in all {
+        let c = card_of(k)
+        // Kept before a step without words left the ones before it alone.
+        if c.last == "" { for s in steps_of(c.sid)? { if s.action != "" { c.last = s.action.clone() } } }
+        out.push(c)
+    }
+    tell_apart(mut out)
+    out
+}
+
+pub fn tell_apart(mut cards: Vec<freeflow.session.SessionCard>) {
+    cards.sort_by() { a, b => if a.begun_at.secs != b.begun_at.secs { a.begun_at.secs.cmp(b.begun_at.secs) } else { (std.text.parse_u64(a.sid) ?? 0).cmp(std.text.parse_u64(b.sid) ?? 0) } }
+    let seen: Map<str, u64> = Map.new()
+    for i in 0..cards.len() {
+        let words = cards[i].last.clone()
+        let n = (seen.lookup(words) ?? 0) + 1
+        seen.insert(words.clone(), n)
+        if n > 1 && words != "" { cards[i].last = "$words ($n)" }
+    }
+}
+
 // Each of these is one write: all of it, or nothing.
 
 /// Makes a new session with its first step. Gives it back as it is kept.
@@ -157,7 +184,8 @@ pub fn write_step(session: str, who: str, component: str, action: str, looks: st
         let _ = store.set(KeptStep { session_sid: session.clone(), nr, after: k.now, at: clock_time(), who: who.clone(), component: component.clone(), action: action.clone(), looks: looks.clone() })?
         k.steps = nr
         k.now = nr
-        k.last = action.clone()
+        if action != "" { k.last = action.clone() }
+        k.typed = ""
         let _ = store.set(k)?
         nr
     } }? } catch {
@@ -175,6 +203,15 @@ pub fn write_looks(session: str, nr: u64, looks: str) needs { sql.Db, store.Plac
 pub fn write_now(session: str, nr: u64) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
     let k = store.get<KeptSession>(session)?
     k.now = nr
+    k.typed = ""
+    let _ = store.set(k)?
+}
+
+/// Keeps what is in no step, while step `nr` is shown. "": there is nothing like that.
+pub fn write_typed(session: str, nr: u64, looks: str) needs { sql.Db, store.Place, std.sys.Clock } fails { rpcbin.Fault } {
+    let k = store.get<KeptSession>(session)?
+    if k.typed == looks || k.now != nr { return }
+    k.typed = looks.clone()
     let _ = store.set(k)?
 }
 

@@ -10,7 +10,9 @@ let loose = all.filter(c, c.place != "main")
 let narrow = loose.filter(c, c.?forms.orValue([]).exists(f, f == "column" || f == "card" || f == "row"))
 let side = size(named) > 0 ? named : size(all) > 1 ? (narrow + loose).slice(0, 1) : []
 let main = all.filter(c, !side.exists(s, s.id == c.id))
+# A component that can be closed keeps 16 points above it for that itself. They count as the space before it.
 let edge = ui.width < 1200 ? 4 : 6
+let top = edge - 4
 # One that only has a page needs more room than one that is made to be narrow.
 let small = side.all(c, narrow.exists(n, n.id == c.id))
 let wide = small ? (ui.width < 1200 ? 280 : 340) : int(math.least(520.0, ui.width * 0.38))
@@ -25,21 +27,21 @@ if size(all) == 0
         Text "Nothing here yet" size=17 weight=medium
         Text "Add a component to begin." tone=mut
 elif size(all) == 1
-    Column width="fill" height="fill" pad=edge
+    Column width="fill" height="fill" pad_x=edge pad_top=top pad_bottom=edge
         Inside all[0].id width="fill" height="fill" closable=true
             on closed: close(id=all[0].id)
 elif slim
-    Scroll width="fill" height="fill" gap=8 pad=edge
+    Scroll width="fill" height="fill" gap=4 pad_x=edge pad_top=top pad_bottom=edge
         for c in side + main key c.id
             Inside c.id width="fill" closable=true
                 on closed: close(id=c.id)
 else
-    Row width="fill" height="fill" align=start gap=(edge * 1.5) pad=edge
+    Row width="fill" height="fill" align=start gap=(edge * 1.5) pad_x=edge pad_top=top pad_bottom=edge
         if size(side) == 1
             Inside side[0].id width=wide height="fill" closable=true
                 on closed: close(id=side[0].id)
         else
-            Scroll width=wide height="fill" gap=7
+            Scroll width=wide height="fill" gap=3 pad_x=1
                 for c in side key c.id
                     Inside c.id width="fill" closable=true
                         on closed: close(id=c.id)
@@ -47,7 +49,7 @@ else
             Inside main[0].id width="fill" height="fill" closable=true
                 on closed: close(id=main[0].id)
         else
-            Scroll width="fill" height="fill" gap=8
+            Scroll width="fill" height="fill" gap=4 pad_x=1
                 for c in main key c.id
                     Inside c.id width="fill" closable=true
                         on closed: close(id=c.id)

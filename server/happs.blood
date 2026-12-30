@@ -2,14 +2,14 @@
 /// which this program carries itself. hero_router hands out those of the others. Nothing is listed here.
 namespace freeflow
 
-/// One happ, as the router lists it.
-pub struct Listed { pub service: str, pub hash: str, pub happ: ListedHapp }
+/// One happ, as the router lists it. `title` is that of its service.
+pub struct Listed { pub service: str, pub hash: str, pub happ: ListedHapp, pub title: str = "" }
 
 @derive(std.Json)
 pub struct ListedHapp { pub name: str, pub id: str = "", pub title: str = "", pub line: str = "", pub icon: str = "" }
 
 @derive(std.Json)
-priv struct ListRow { priv service: str, priv hash: str = "", priv happ: ListedHapp }
+priv struct ListRow { priv service: str, priv title: str = "", priv hash: str = "", priv happ: ListedHapp }
 
 @derive(std.Json)
 priv struct Why { priv message: str = "" }
@@ -90,7 +90,7 @@ priv fn texts_of(s: Shelf, name: str, service: str) -> Result<(str, Vec<happ.Tex
 pub fn read_list(body: str) -> Result<Vec<Listed>, str> {
     let got = std.json.decode<ListAnswer>(body) catch { std.json.Bad { .. } => return .Err("hero_router gave a list of components that cannot be read") }
     if got.error is .Some(e) { return .Err("hero_router: ${e.message}") }
-    let out = [Listed { service: r.service.clone(), hash: r.hash.clone(), happ: r.happ.clone() } for r in got.result ?? [] if r.service != NAME]
+    let out = [Listed { service: r.service.clone(), hash: r.hash.clone(), happ: r.happ.clone(), title: r.title.clone() } for r in got.result ?? [] if r.service != NAME]
     out.sort_by() { a, b => std.text.cmp("${a.service}/${a.happ.title}", "${b.service}/${b.happ.title}") }
     .Ok(out)
 }
@@ -126,13 +126,33 @@ priv fn ask_pack(socket: str, service: str) -> Result<Shelf, str> needs { std.sy
 /// The text of `happ.otoml`.
 pub fn card_text(texts: Vec<happ.Text>) -> str { for t in texts { if t.path == "happ.otoml" { return t.text.clone() } }; "" }
 
+/// `project_board` is Project board. For what has no title of its own.
+pub fn title_or(title: str, name: str) -> str {
+    if title.trim() != "" { return title.trim().clone() }
+    let words = std.text.join([w.clone() for w in name.replace("-", "_").split("_") if w != ""], " ")
+    if words == "" || words.byte(0) >= 128u8 { return if words == "" { name.clone() } else { words } }
+    "${words[0..1].upper()}${words[1..words.len()]}"
+}
+
+/// The services that have components, each once, with what they call themselves.
+pub fn services_in(all: Vec<Listed>) -> Vec<freeflow.space.ServiceOffer> {
+    let out: Vec<freeflow.space.ServiceOffer> = []
+    for x in all {
+        let at = out.len()
+        for i in 0..out.len() { if out[i].name == x.service { at = i } }
+        if at == out.len() { out.push(freeflow.space.ServiceOffer { name: x.service.clone(), title: title_or(x.title, x.service), components: [] }) }
+        out[at].components.push(title_or(x.happ.title, x.happ.name))
+    }
+    out
+}
+
 /// What a happ says of itself, as something to add. One that names no forms counts as a page.
 pub fn offer_of(service: str, name: str, texts: Vec<happ.Text>) -> freeflow.space.Offer {
     let text = card_text(texts)
     let a = happ.About.read(text)
     let (forms, layout) = forms_in(text)
     if forms.is_empty() { forms.push("page") }
-    freeflow.space.Offer { r#is: "$service/$name", title: if a.title == "" { name.clone() } else { a.title.clone() }, line: a.line.clone(), icon: a.icon.clone(), r#service: service.clone(), forms, layout }
+    freeflow.space.Offer { r#is: "$service/$name", title: title_or(a.title, name), line: a.line.clone(), icon: a.icon.clone(), r#service: service.clone(), forms, layout }
 }
 
 /// The names of the forms in a `happ.otoml`, and whether it is a layout.

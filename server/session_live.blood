@@ -11,7 +11,7 @@ pub layer SessionApi.Live: SessionApi needs { sql.Db, store.Place, std.sys.Clock
     fn session_mine(space_sid: str) -> std.Vec<SessionCard> fails { rpcbin.Fault } {
         let me = freeflow.name_of(rpcbin.Caller.who())
         let _ = freeflow.space_for(space_sid, me, .Read)?
-        let out = [freeflow.card_of(k) for k in store.having<freeflow.KeptSession>([store.word_cell("space_sid", space_sid)])? if k.members.contains(me)]
+        let out = freeflow.cards_of([k.clone() for k in store.having<freeflow.KeptSession>([store.word_cell("space_sid", space_sid)])? if k.members.contains(me)])?
         out.sort_by() { a, b => b.last_at.secs.cmp(a.last_at.secs) }
         out
     }
