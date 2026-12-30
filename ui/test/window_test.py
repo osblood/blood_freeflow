@@ -99,7 +99,10 @@ def use(w):
     w.sees("No Heroes yet")
     w.picture("no_heroes")
     w.click("Add a Hero")
-    if HERO != "local": w.write("Find one of", TITLE)
+    if HERO != "local":
+        w.write("Find one of", TITLE)
+        # The list follows the text a moment later.
+        w.lacks("The Hero that runs here")
     w.click(f"Add {TITLE}")
     w.sees("New space")
     w.click("New space")

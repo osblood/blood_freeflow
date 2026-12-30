@@ -78,7 +78,7 @@ Sheet width=560 back=(sid == "" ? "Your Heroes" : "Back")
                         for o in mine key o.name max 60
                             Works shows(o) by=o.title on=true
                                 on click: set services = services.filter(x, x != o.name)
-                if size(all) > 10
+                if size(all) > 6
                     TextInput value<=>find placeholder=("Find one of " + string(size(all))) label="Find a service" width="fill"
                 Row gap=1.5 wrap=true width="fill"
                     for o in hits key o.name max 6
