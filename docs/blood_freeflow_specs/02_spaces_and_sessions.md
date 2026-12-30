@@ -21,9 +21,7 @@ The services say what the space can do. They decide:
 
 - which components can be added
 - what the agent knows about and works with
-- which methods a flow of this space is made from
-
-They give nobody new rights. What a person may do in a service is decided by that service.
+- from which methods hero_reflex makes a flow for this space
 
 ### Who has access
 

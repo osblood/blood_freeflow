@@ -25,6 +25,31 @@ A component is a description in hview, the language of the happs. It is made fro
 
 A description is checked before it is shown. It can call only the services of the space.
 
+## The sizes it looks good at
+
+A component says at which sizes it looks good. One description can have several, each with a name:
+
+| Form | Such as |
+|---|---|
+| **card** | a small block, with the main thing in it |
+| **row** | wide and low, one among others in a list |
+| **column** | narrow and high, at the side |
+| **page** | the whole view |
+
+```toml
+[forms.card]
+width  = [240, 420]     # from, to
+height = [140, 260]
+
+[forms.row]
+width  = [480, 1600]
+height = [48, 72]
+```
+
+The component draws itself for the size that it gets. So the same machine is a card on one view, and a page on the next.
+
+A layout and the agent use the forms to choose well. They may also give another size.
+
 ## What a component can do
 
 Every component can offer actions. An action calls a service, changes the view, or both. To change the view it can:
@@ -36,7 +61,7 @@ Every component can offer actions. An action calls a service, changes the view, 
 | **replace** | put another component where one stands |
 | **remove** | take one away |
 
-A press of a person, an answer of the agent and a move with the mouse all use these four.
+A press of a person, a flow of the agent and a move with the mouse all use these four.
 
 ## How one is named
 
@@ -62,7 +87,7 @@ machine.Rack nodes=q.nodes selected<=>node
 
 So a small component that an agent writes can hold a large element that a team has made, and nothing in the space has to know the difference.
 
-- A library is written in Blood, in a repo of its own, and built into the window.
+- A library is written in Blood, and built into the window.
 - It says which elements it has and what each takes. The checker and the agent read that.
 - It uses the theme that it is given, so that it fits with the rest.
 - A window without the library says so in the place of the element.

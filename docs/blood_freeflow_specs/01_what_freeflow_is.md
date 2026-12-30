@@ -14,7 +14,7 @@ Blood Freeflow is a native program. Like the Blood Navigator, it draws everythin
 | **Space** | a context: what it is about, its services, its start, and who has access |
 | **Session** | one journey through a space, alone or with others. A space has many |
 | **Component** | anything that is shown, also the layout that holds the others |
-| **Agent** | answers what is asked, and changes the screen for it. A space has one, and each session starts it afresh |
+| **Agent** | makes flows from what is asked, and answers. A space has one, and each session starts it afresh |
 
 ![What holds what](svg/01_model.svg)
 

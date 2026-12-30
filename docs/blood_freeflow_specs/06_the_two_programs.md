@@ -9,20 +9,46 @@ The service is called `blood_freeflow`, so that it can run beside `hero_freeflow
 
 ![How the window reaches a Hero](svg/02_connection.svg)
 
+## It makes sure that it has what it needs
+
+The window needs hero_router and hero_proc on its own computer. Each time it starts, it looks first:
+
+| It finds | It does |
+|---|---|
+| all is there | goes on, and shows nothing of this |
+| something is not installed | says what, and installs it after one press |
+| something is stopped | starts it |
+| something is too old for it | says so, and updates it after one press |
+| something does not work after that | says what and why, with "Try again" |
+
+So the window is the only thing that a person has to download. The rest it brings and repairs itself. `hfreeflow` does the same on a Hero for what it needs there, such as hero_reflex.
+
+## Signing in
+
+A person signs in with their **master key**, as in the Navigator:
+
+- a new person makes one, with a password, and is shown the 12 words once
+- who has one brings it with the 12 words or a key file
+- after that, the password is enough on this computer
+
+The master key stays with hero_router of this computer. The window never sees it.
+
+After signing in there are your Heroes, with their spaces. There is nothing else: no desktop, no list of apps, no admin screens. What a person wants beyond that is a component in a space.
+
 ## How the window reaches a Hero
 
-The window calls hero_router on its own computer. That router knows the other Heroes and reaches them. The window has no keys and no other way to a Hero.
+The window calls hero_router on its own computer. That router knows the other Heroes and reaches them. It has no other way to a Hero.
 
 The Hero decides who the caller is and what they may do. The window only shows the answer.
 
 ## The view is made on the Hero
 
 1. The window sends what was done: the component, the action, and what was filled in.
-2. The Hero carries it out, with the rights of that person, and adds the step to the session.
+2. The Hero carries it out for that person, and adds the step to the session.
 3. It sends what changed in the view to every window in the session.
 4. The windows draw it.
 
-So a person, the agent and another member change the view in the same way, all windows show the same, and a service is never called by a window.
+A flow changes the view with calls to the same `hfreeflow`. So a person, the agent and another member do it in one way, all windows show the same, and a service is never called by a window.
 
 The Hero sends elements, such as "a table with these rows", and not a picture. The window decides how they are drawn.
 
@@ -34,6 +60,7 @@ The window does by itself what cannot wait for the way to the Hero and back: it 
 |---|---|
 | running a component, on the Hero | the half of `happ` that reads and runs a description |
 | drawing elements, in the window | the half of `happ` that draws, with BloodHeroUI and the theme of the Navigator |
+| what the agent does | hero_reflex, which finds the methods of Freeflow as those of any service |
 | calls and live changes | `rpcbin` |
 | keeping spaces and sessions | `store`: rows in SQLite |
 

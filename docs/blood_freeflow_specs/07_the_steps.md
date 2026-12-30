@@ -4,14 +4,10 @@ Each step gives a program that a person can use. After each one it is used, and 
 
 | Step | A person can |
 |---|---|
-| **1. Heroes, spaces, components** | connect to a Hero, make a space on it, and use and arrange the components in it |
-| **2. Back, forward and links** | go along the steps of a session, return to an earlier one, and send a link to a view or a session |
-| **3. Talking** | ask in words, and see the agent do it on the screen |
-| **4. Making components** | get a new component from the agent, keep it in the space, and use elements of a library |
-| **5. People** | give others access, and work in one session with them |
-| **6. Agents as members** | give work to a coding agent in the session, and watch it |
-| **7. Other Heroes in one space** | put components of several Heroes beside each other |
-| **8. Voice, camera and hands** | speak, call, and point |
+| **1. Spaces** | start it on a bare computer, sign in, see their Heroes, make spaces, use and arrange components, go back and forward, and send links |
+| **2. The agent** | ask in words, see flows do it and change the view, and get and keep new components |
+| **3. Together** | give people and groups access, work in one session with them, and add coding agents |
+| **4. Further** | put components of several Heroes in one space, and use voice, camera and hands |
 
 ## Rules for a step
 
