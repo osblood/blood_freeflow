@@ -2,7 +2,7 @@
 
 ## A space
 
-A space is a context, such as "Home", "Granite" or "My machines". It has:
+A space is a context, such as "Home", "Workspace" or "My machines". It has:
 
 | Part | Is |
 |---|---|
