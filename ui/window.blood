@@ -1,0 +1,392 @@
+/// The window: the shell runs in it, the picture of a session is drawn in the shell, and all calls are made beside it.
+namespace freeflow_ui
+
+/// Something to do beside the window.
+priv enum Job {
+    Call { id: u64, service: str, domain: str, method: str, params: str }
+    /// Something of this computer: the clipboard, a file, a page on the web.
+    Do { want: happ.Want }
+}
+
+/// What came back.
+priv enum Came {
+    Reply { id: u64, body: std.Result<str, str> }
+    Open { id: u64 }
+    Event { id: u64, name: str, data: str }
+    /// The picture of the session, the whole of it or what changed.
+    Whole { id: u64, picture: happ.Picture }
+    Change { id: u64, change: str }
+    Do { want: happ.Want }
+    Note { text: str, tone: str }
+    Picked { act: u64, path: str, body: std.Result<Vec<u8>, str> }
+    Pasted { key: u64, bytes: Vec<u8> }
+}
+
+priv struct Follow { id: u64, hero: str, sid: str }
+priv struct Doing { hero: str, sid: str, deed: happ.Deed }
+
+/// How many calls run at the same time. A Hero that is away holds one for half a minute.
+priv const CALLERS: u64 = 12
+/// A session that is left can take a moment to end while the next one is there.
+priv const FOLLOWERS: u64 = 3
+/// The id of the call that the window makes for itself, when it was started with a link.
+priv const LINK: u64 = 0
+/// Where the picture of the session stands in the shell.
+priv const PLACE: str = "session"
+
+priv struct Pane {
+    app: happ_draw.App
+    /// The session that is shown, by the stream that follows it.
+    id: u64 = 0
+    hero: str = ""
+    sid: str = ""
+    /// Whether somebody was signed in at the last look.
+    signed: bool = false
+    /// A change could not be used: nothing is drawn before the whole picture is there again.
+    stale: bool = false
+}
+
+/// What the other tasks have to know of the window.
+priv struct Signs {
+    /// The streams that nobody looks at any more. 0: the window closes.
+    left: Vec<u64> = []
+    /// The stream that has to begin anew: its picture could not be used.
+    again: u64 = 0
+}
+
+pub fn millis() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+/// Seconds that the clock of this computer is ahead of UTC: `+0200` is 7200.
+priv fn ahead_of_utc() -> i64 needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/date")
+    cmd.args.push("+%z")
+    let s = try { std.text.from_utf8_lossy(std.sys.Process.run(cmd)?.stdout).trim().clone() } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return 0 }
+    if s.len() != 5 { return 0 }
+    let all = (std.text.parse_i64(s[1..3]) ?? 0) * 3600 + (std.text.parse_i64(s[3..5]) ?? 0) * 60
+    if s.starts_with("-") { 0 - all } else { all }
+}
+
+/// Whether this computer is dark now.
+pub fn is_dark() -> bool needs { std.sys.Process } {
+    if !(std.os.target() is .MacOs) { return false }
+    let cmd = std.sys.command("/usr/bin/defaults")
+    for x in ["read", "-g", "AppleInterfaceStyle"] { cmd.args.push(x.clone()) }
+    try { std.text.from_utf8_lossy(std.sys.Process.run(cmd)?.stdout).trim() == "Dark" } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => false }
+}
+
+/// Opens the window, and returns when it closes.
+pub fn run(move first: Mind, dark: bool, watch: std.sys.SignalWatcher) -> u8
+    needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Process, std.tasks.Tasks }
+{
+    let here = first.here.clone()
+    let signed = first.who is .Some(_)
+    let app = happ_draw.App.new_themed(shell(), "main", millis(), dark, look(dark))
+    app.rt.offset = ahead_of_utc()
+    let pane = Pane { app: move app, signed }
+    let mind = std.sync.Mutex.new<Mind>(move first)
+    let signs = std.sync.Mutex.new<Signs>(Signs {})
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let follows = std.sync.Channel.unbounded<Follow>()
+    let doings = std.sync.Channel.unbounded<Doing>()
+    let fixes = std.sync.Channel.unbounded<Need>()
+    let news = std.sync.Channel.unbounded<Came>()
+    let code: u8 = 0
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..CALLERS { tasks.push_linear(fork { work(here, mind, fixes, jobs, news) }) }
+        for _ in 0..FOLLOWERS { tasks.push_linear(fork { attend(here, mind, follows, news, signs) }) }
+        tasks.push_linear(fork { carry(here, mind, doings, news) })
+        tasks.push_linear(fork { mend(mind, fixes) })
+        code = ui_debug.run_with(
+            "Freeflow", 1180.0, 780.0, if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, watch, mut pane, { p, mut v => happ_draw.draw(p.app, mut v) },
+            { mut p, move msg, move cmds => { p.app.on(move msg, mut cmds); p.hand_on(doings); cmds } },
+            { mut p =>
+                let heard = false
+                while news.try_recv() is .Ok(c) { heard = true; p.take(move c, signs, jobs) }
+                let changed = p.app.tick(millis())
+                // The bar of a session lies beside the buttons of the window, everything else under them.
+                p.app.inset = if p.id > 0 { ui.Insets {} } else { page_inset() }
+                if heard && p.app.rt.dirty { p.app.renew(); changed = true }
+                p.hand_on(doings)
+                for w in move std.mem.take(mut p.app.rt.want) { p.send(w, jobs, follows, signs) }
+                let (who, link) = mind.with { mut m => let ready = m.who is .Some(_); (ready, if ready { std.mem.take(mut m.link) } else { "" }) }
+                // Another person, or nobody: what was typed and what was answered before goes.
+                if who != p.signed { p.signed = who; p.app.forget() }
+                if link != "" { let _ = jobs.send(.Call { id: LINK, service: "here", domain: "links", method: "open", params: "{\"text\":${std.json.encode(link)}}" }) }
+                ui_debug.Turn { changed: changed || heard, then: p.app.focus() }
+            })
+        signs.with { mut s => s.left.push(0) }
+        jobs.close()
+        follows.close()
+        doings.close()
+        fixes.close()
+        for t in move tasks { std.tasks.Task.join_ok(move t) }
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move follows)
+    std.sync.Channel.release(move doings)
+    std.sync.Channel.release(move fixes)
+    std.sync.Channel.release(move news)
+    let _ = std.sync.Mutex.into_inner(move mind)
+    let _ = std.sync.Mutex.into_inner(move signs)
+    code
+}
+
+// ---- on the drawing thread: nothing here waits ----
+
+priv fn Pane.take(mut p: Pane, move c: Came, signs: view std.sync.Mutex<Signs>, jobs: view std.sync.Channel<Job>) {
+    match move c {
+        .Reply { id, body } => if id == LINK { p.led(body) } else { p.app.reply(id, body) }
+        .Open { id } => p.app.stream_open(id)
+        .Event { id, name, data } => p.app.heard(id, name, data)
+        // A picture of a session that was left a moment ago is not drawn over the next one.
+        .Whole { id, picture } => if id == p.id { p.stale = false; p.app.show(PLACE, move picture) }
+        .Change { id, change } => if id == p.id && !p.stale { p.app.changed(PLACE, change) catch { std.Malformed { .. } => { p.stale = true; signs.with { mut s => s.again = id } } } }
+        .Do { want } => { let _ = jobs.send(.Do { want }) }
+        .Note { text, tone } => p.app.rt.notify(text, tone)
+        .Picked { act, path, body } => p.app.rt.picked(act, path, body)
+        .Pasted { key, bytes } => p.app.pasted(key, bytes)
+    }
+}
+
+/// The room that the buttons of a window take on macOS.
+priv fn page_inset() -> ui.Insets { ui.Insets { top: if std.os.target() is .MacOs { 28.0 } else { 0.0 } } }
+
+/// The link with which the program was started is open, or it says why not.
+priv fn Pane.led(mut p: Pane, body: std.Result<str, str>) {
+    match opened(body) {
+        .Ok(o) => p.app.rt.browse("session?hero=${happ.quote(o.hero)}&title=${happ.quote(o.title)}&space=${happ.quote(o.space)}&name=${happ.quote(o.name)}&sid=${happ.quote(o.session)}")
+        .Err(why) => p.app.rt.notify("The link does not open\n$why", "danger")
+    }
+}
+
+@derive(std.Json)
+priv struct LinkFault { message: str = "" }
+
+@derive(std.Json)
+priv struct LinkReply { result: Option<Opened> = .None, error: Option<LinkFault> = .None }
+
+pub fn opened(body: std.Result<str, str>) -> std.Result<Opened, str> {
+    let text = match body { .Ok(x) => x.clone(), .Err(why) => return .Err(why.clone()) }
+    let r = std.json.decode<LinkReply>(text) catch { std.json.Bad { .. } => return .Err("The answer cannot be read") }
+    if r.result is .Some(o) { return .Ok(o.clone()) }
+    .Err(match r.error { .Some(e) => e.message.clone(), .None => "The answer is empty" })
+}
+
+/// What was done in the picture goes to the Hero that made it.
+priv fn Pane.hand_on(mut p: Pane, doings: view std.sync.Channel<Doing>) {
+    for (_, deed) in move p.app.deeds() { if p.sid != "" { let _ = doings.send(Doing { hero: p.hero.clone(), sid: p.sid.clone(), deed: deed.clone() }) } }
+}
+
+/// What the shell asks for.
+priv fn Pane.send(mut p: Pane, w: happ.Want, jobs: view std.sync.Channel<Job>, follows: view std.sync.Channel<Follow>, signs: view std.sync.Mutex<Signs>) {
+    match w {
+        .Call { id, service, domain, method, params } => { let _ = jobs.send(.Call { id, service: service.clone(), domain: domain.clone(), method: method.clone(), params: params.clone() }) }
+        .Follow { id, args, .. } => {
+            let (hero, sid) = (word_of(args, "hero"), word_of(args, "sid"))
+            // Until the first picture is there, the place is empty.
+            if p.sid != sid || p.hero != hero { p.app.unshow(PLACE); p.app.show(PLACE, happ.Picture.new()) }
+            p.id = id
+            p.stale = false
+            p.hero = hero.clone()
+            p.sid = sid.clone()
+            let _ = follows.send(Follow { id, hero, sid })
+        }
+        .Leave { id } => {
+            signs.with { mut s => s.left.push(id) }
+            if p.id == id { p.id = 0; p.hero = ""; p.sid = ""; p.app.unshow(PLACE) }
+        }
+        .Launch { .. } => p.app.rt.notify("This opens in Hero Navigator only", "warning")
+        _ => { let _ = jobs.send(.Do { want: w.clone() }) }
+    }
+}
+
+/// The value of `name` in `a=1&b=2`.
+pub fn word_of(query: str, name: str) -> str {
+    for part in query.split("&") { let (k, v) = cut(part, "="); if k == name { return plain_word(v) } }
+    ""
+}
+
+priv fn plain_word(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() && std.enc.hex_nibble(b[i + 1]) is .Some(x) && std.enc.hex_nibble(b[i + 2]) is .Some(y) { out.push((x.to_u64() * 16 + y.to_u64()).to_u8()); i += 3; continue }
+        out.push(b[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// ---- beside it ----
+
+/// Answers calls, and does what this computer has to do.
+priv fn work(here: Here, mind: view std.sync.Mutex<Mind>, fixes: view std.sync.Channel<Need>, jobs: view std.sync.Channel<Job>, news: view std.sync.Channel<Came>) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    while (try jobs.recv()) is .Ok(job) {
+        match job {
+            .Call { id, service, domain, method, params } => {
+                let body = if service != "here" { std.Result<str, str>.Err("This window asks only for what is its own") } else { wrap(provide { Router.Live(here.router) } { answer(mind, fixes, domain, method, params) }) }
+                let _ = news.send(.Reply { id, body })
+            }
+            .Do { want } => if machine(want, here.home) is .Some(c) { let _ = news.send(c) }
+        }
+    }
+}
+
+/// The clipboard, files and pages on the web.
+priv fn machine(w: happ.Want, home: str) -> Option<Came> needs { std.sys.Fs, std.sys.Process } {
+    let note = ("", "")
+    match w {
+        .Copy { text } => if !run_shell("if command -v pbcopy >/dev/null; then printf %s \"$$1\" | pbcopy; else printf %s \"$$1\" | wl-copy; fi", text) { note = ("Cannot copy: this computer has no clipboard program", "danger") }
+        .Paste { key } => {
+            let cmd = std.sys.command("/bin/sh")
+            for x in ["-c", "if command -v pbpaste >/dev/null; then pbpaste; else wl-paste -n; fi"] { cmd.args.push(x.clone()) }
+            try { let got = std.sys.Process.run(cmd)?; return .Some(.Pasted { key, bytes: std.bytes.of_str(got.stdout) }) } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => note = ("Cannot paste: this computer has no clipboard program", "danger") }
+        }
+        // Only pages: an address can come from a Hero, and must not start a program here.
+        .Open { address } => if address.starts_with("https://") || address.starts_with("http://") { if !run_shell("if command -v open >/dev/null; then open \"$$1\"; else xdg-open \"$$1\"; fi", address) { note = ("The page does not open", "danger") } }
+        .Save { name, text, base64 } => {
+            // Only a name: nothing is written anywhere else than among the downloads.
+            let path = "$home/Downloads/${safe_name(name)}"
+            let bytes = if base64 { std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? [] } else { std.bytes.of_str(text) }
+            try { std.sys.Fs.write_atomic(path, bytes)?; note = ("Saved in your downloads\n${safe_name(name)}", "ok") } catch { std.sys.IoError { kind, .. } => note = ("Cannot save $path: $kind", "danger") }
+        }
+        .Read { act, path } => {
+            let full = if path.starts_with("~/") { "$home${path[1..path.len()]}" } else { path.clone() }
+            let body: std.Result<Vec<u8>, str> = try { .Ok(std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded(full, 32000000)?)) } catch { std.sys.IoError { kind, .. } => .Err("$kind") }
+            return .Some(.Picked { act, path: full, body })
+        }
+        _ => {}
+    }
+    if note.0 == "" { .None } else { .Some(.Note { text: note.0.clone(), tone: note.1.clone() }) }
+}
+
+/// A name that stays in its folder, and is not hidden there.
+pub fn safe_name(name: str) -> str {
+    let s = name.replace("/", "_").trim().clone()
+    while s.starts_with(".") { s = s[1..s.len()].clone() }
+    if s == "" { "file" } else { s }
+}
+
+priv fn run_shell(script: str, arg: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/sh")
+    for x in ["-c", script.clone(), "sh", arg.clone()] { cmd.args.push(x.clone()) }
+    try { let _ = std.sys.Process.run(cmd)?; true } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => false }
+}
+
+/// Brings what is done in a session to its Hero, in the order in which it was done.
+priv fn carry(here: Here, mind: view std.sync.Mutex<Mind>, doings: view std.sync.Channel<Doing>, news: view std.sync.Channel<Came>) needs { std.sys.Net } {
+    let silent = false
+    while (try doings.recv()) is .Ok(one) {
+        let all: Vec<Doing> = [one]
+        while doings.try_recv() is .Ok(d) { all.push(d) }
+        for i in 0..all.len() {
+            if i + 1 < all.len() && all[i].sid == all[i + 1].sid && is_older(all[i].deed, all[i + 1].deed) { continue }
+            let own = mind.with { m => m.own.clone() }
+            let params = "{\"req\":{\"sid\":${std.json.encode(all[i].sid)},\"deed\":${std.json.encode(all[i].deed.encode())}}}"
+            match provide { Router.Live(here.router) } { Router.ask(node_of(all[i].hero, own), FREEFLOW, "session", "session_act", params) } {
+                .Ok(_) => silent = false
+                // Once: more of the same says nothing new.
+                .Err(f) => if !is_quiet(all[i].deed) { if !silent { let _ = news.send(.Note { text: if f.kind == .Refused || f.kind == .Other { f.text } else { "The Hero did not hear that" }, tone: "warning" }) }; silent = true }
+            }
+        }
+    }
+}
+
+/// What the window does by itself: a person does not have to hear that it was not heard.
+pub fn is_quiet(d: happ.Deed) -> bool { match d { .Size { .. } | .Fits { .. } => true, _ => false } }
+
+/// Whether `b` says all that `a` said: the same text a letter further, the same place at its last size.
+pub fn is_older(a: happ.Deed, b: happ.Deed) -> bool {
+    match a {
+        .Text { act: x, .. } => match b { .Text { act: y, .. } => x == y, _ => false }
+        .Size { key: x, .. } => match b { .Size { key: y, .. } => x == y, _ => false }
+        .Fits { key: x, .. } => match b { .Fits { key: y, .. } => x == y, _ => false }
+        _ => false
+    }
+}
+
+/// How a stream goes.
+priv struct Pulse { nr: i64 = 0, good: bool = true, over: bool = false, tries: u64 = 0, told: bool = false }
+
+@derive(std.Json)
+priv struct PictureRow { nr: i64 = 0, picture: str = "", change: str = "" }
+
+@derive(std.Json)
+priv struct DoRow { r#do: str = "", text: str = "", name: str = "", base64: bool = false, address: str = "" }
+
+/// Follows a session until it is left or over. A stream that breaks begins again by itself, and what is shown stays until then.
+priv fn attend(here: Here, mind: view std.sync.Mutex<Mind>, follows: view std.sync.Channel<Follow>, news: view std.sync.Channel<Came>, signs: view std.sync.Mutex<Signs>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    while (try follows.recv()) is .Ok(f) {
+        let id = f.id
+        let _ = news.send(.Open { id })
+        let pulse = std.sync.Mutex.new<Pulse>(Pulse {})
+        while goes_on(signs, id) && !pulse.with({ p => p.over }) {
+            pulse.with { mut p => p.nr = 0; p.good = true }
+            let own = mind.with { m => m.own.clone() }
+            follow(here.router, node_of(f.hero, own), FREEFLOW, "session", "sid=${happ.quote(f.sid)}", { h => hear(h, id, pulse, news) }, { => goes_on(signs, id) && signs.with({ s => s.again != id }) && pulse.with({ p => p.good && !p.over }) })
+            if !goes_on(signs, id) || pulse.with({ p => p.over }) { continue }
+            // The picture went wrong, not the Hero: the whole of it comes again, and nothing is said.
+            let anew = signs.with { mut s => if s.again == id { s.again = 0; true } else { false } }
+            if anew || pulse.with({ p => !p.good }) { std.sys.Clock.sleep(std.time.millis(250)); continue }
+            // It broke. The first time it can be a blink, so nothing is said.
+            let tries = pulse.with { mut p => p.tries += 1; p.tries }
+            if tries > 1 { trouble(here, own, f, pulse, news) }
+            for _ in 0..std.num.min(tries * 2, 20) { if goes_on(signs, id) { std.sys.Clock.sleep(std.time.millis(250)) } }
+        }
+        let _ = std.sync.Mutex.into_inner(move pulse)
+    }
+}
+
+/// Whether the stream is still looked at. One that has to begin anew stops for a moment.
+priv fn goes_on(signs: view std.sync.Mutex<Signs>, id: u64) -> bool { signs.with { s => !s.left.contains(id) && !s.left.contains(0) } }
+
+/// Asks the Hero what is wrong, and says it in a line.
+priv fn trouble(here: Here, own: str, f: Follow, pulse: view std.sync.Mutex<Pulse>, news: view std.sync.Channel<Came>) needs { std.sys.Net } {
+    let got = provide { Router.Live(here.router) } { at_hero(f.hero, own, "session", "session_read", "{\"sid\":${std.json.encode(f.sid)}}") }
+    let (line, over) = match got { .Ok(_) => return, .Err(x) => line_of(x) }
+    if over { pulse.with { mut p => p.over = true }; let _ = news.send(.Event { id: f.id, name: "over", data: "{\"why\":${std.json.encode(line)}}" }); return }
+    pulse.with { mut p => p.told = true }
+    let _ = news.send(.Event { id: f.id, name: "away", data: "{\"line\":${std.json.encode(line)}}" })
+}
+
+/// What a person reads, and whether it makes no sense to go on.
+pub fn line_of(x: Fault) -> (str, bool) {
+    match x.kind {
+        .NoRouter => ("Hero on this computer does not answer. This goes on by itself when it does", false)
+        .NoAnswer | .Unknown => ("The Hero does not answer. This goes on by itself when it does", false)
+        .NoService => ("Freeflow does not run on this Hero now. This goes on by itself when it does", false)
+        .TooOld => ("Freeflow on this Hero is too old for this window", true)
+        .Refused => ("You have no access to this session", true)
+        .Other => ("This session is not there any more", true)
+    }
+}
+
+/// One event of the stream.
+priv fn hear(h: router_client.Heard, id: u64, pulse: view std.sync.Mutex<Pulse>, news: view std.sync.Channel<Came>) {
+    let .Event { name, data } = h else { return }
+    match name {
+        "view.whole" => {
+            let r = std.json.decode<PictureRow>(data) catch { std.json.Bad { .. } => { pulse.with { mut p => p.good = false }; return } }
+            let picture = happ.Picture.decode(r.picture) catch { std.Malformed { .. } => { pulse.with { mut p => p.good = false }; return } }
+            let told = pulse.with { mut p => p.nr = r.nr; p.tries = 0; std.mem.replace(mut p.told, false) }
+            let _ = news.send(.Whole { id, picture })
+            if told { let _ = news.send(.Event { id, name: "here", data: "{}" }) }
+        }
+        "view.change" => {
+            let r = std.json.decode<PictureRow>(data) catch { std.json.Bad { .. } => { pulse.with { mut p => p.good = false }; return } }
+            let next = pulse.with { mut p => if r.nr == p.nr + 1 { p.nr = r.nr; true } else { p.good = false; false } }
+            if next { let _ = news.send(.Change { id, change: r.change.clone() }) }
+        }
+        "lagged" => pulse.with { mut p => p.good = false }
+        "session.moved" => { let _ = news.send(.Event { id, name: "moved", data: data.clone() }) }
+        "session.over" => { pulse.with { mut p => p.over = true }; let _ = news.send(.Event { id, name: "over", data: data.clone() }) }
+        "window.do" => {
+            let r = std.json.decode<DoRow>(data) catch { std.json.Bad { .. } => return }
+            let want: happ.Want = match r.r#do { "copy" => .Copy { text: r.text.clone() }, "save" => .Save { name: r.name.clone(), text: r.text.clone(), base64: r.base64 }, "open" => .Open { address: r.address.clone() }, _ => return }
+            let _ = news.send(.Do { want })
+        }
+        _ => {}
+    }
+}

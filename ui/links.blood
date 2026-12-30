@@ -1,0 +1,124 @@
+/// Links that begin with `freeflow:`, and the links and keys by which a Hero is added.
+///
+///   freeflow://HERO/SPACE?view=VIEW&name=NAME        a view: it opens a new session that begins with it
+///   freeflow://HERO/SPACE/SESSION?step=STEP&name=..  a step of a session
+///
+/// HERO is the key of its router, so that a link means the same on every computer. A link never holds a secret: it says where
+/// something is, and the Hero decides who may see it.
+namespace freeflow_ui
+
+@derive(std.Json, Eq)
+pub struct Link { pub hero: str = "", pub name: str = "", pub space: str = "", pub session: str = "", pub step: str = "", pub view: str = "" }
+
+/// What was pasted to add a Hero.
+@derive(Eq)
+pub struct HeroLink { pub key: str = "", pub secret: str = "", pub name: str = "", pub title: str = "" }
+
+/// A view in a link may not be larger than this.
+priv const MAX_LINK: u64 = 400000
+
+pub fn is_key(s: str) -> bool { s.len() == 64 && std.enc.is_lower_hex(s) }
+
+pub fn Link.text(l: Link) -> str {
+    let out = "freeflow://${l.hero}/${l.space}"
+    if l.session != "" { out.push("/${l.session}") }
+    let rest: Vec<str> = []
+    if l.step != "" { rest.push("step=${escaped(l.step)}") }
+    if l.view != "" { rest.push("view=${std.enc.base64_str(std.bytes.of_str(l.view), .UrlNoPad)}") }
+    if l.name != "" { rest.push("name=${escaped(l.name)}") }
+    for i in 0..rest.len() { out.push(if i == 0 { "?" } else { "&" }); out.push(rest[i]) }
+    out
+}
+
+/// Reads the first `freeflow:` link in a text. A mail can have broken it over lines, or put it in brackets.
+pub fn read_link(text: str) -> std.Result<Link, str> {
+    if text.len() > MAX_LINK { return .Err("This link is too long") }
+    let .Some(at) = place_of(text, "freeflow:") else { return .Err("This is no Freeflow link: one begins with freeflow://") }
+    let s = ""
+    for b in text[at + 9..text.len()].chars() {
+        if b == '>' || b == '"' || b == ')' || b == ' ' { break }
+        if b == '\n' || b == '\r' || b == '\t' { continue }
+        s.push_char(b)
+    }
+    while s.starts_with("/") { s = s[1..s.len()].clone() }
+    let (path, query) = cut(s, "?")
+    let parts = [p.clone() for p in path.split("/") if p != ""]
+    if parts.len() < 2 || parts.len() > 3 { return .Err("This link is not complete") }
+    let l = Link { hero: parts[0].lower(), space: parts[1].clone(), session: if parts.len() == 3 { parts[2].clone() } else { "" } }
+    if !is_key(l.hero) || !is_plain(l.space) || (l.session != "" && !is_plain(l.session)) { return .Err("This link is not complete") }
+    for pair in query.split("&") {
+        let (name, value) = cut(pair, "=")
+        match name {
+            "step" => l.step = unescaped(value)
+            "name" => l.name = unescaped(value)
+            "view" => {
+                let bytes = std.enc.base64_decode_vec(std.bytes.of_str(value), .UrlNoPad) catch { std.Malformed { .. } => return .Err("The view in this link cannot be read") }
+                l.view = std.text.from_utf8_lossy(bytes.view_of())
+                let doc = std.json.Doc.parse(l.view) catch { std.json.Bad { .. } => return .Err("The view in this link cannot be read") }
+                if doc.root().get("is") is .None { return .Err("The view in this link cannot be read") }
+            }
+            _ => {}
+        }
+    }
+    if l.session == "" { l.step = "" }
+    .Ok(l)
+}
+
+priv fn place_of(s: str, what: str) -> Option<u64> { let at: Option<u64> = try s.find(what); at }
+
+/// What stands before and after the first `mark`.
+pub fn cut(s: str, mark: str) -> (str, str) { match place_of(s, mark) { .Some(i) => (s[0..i].clone(), s[i + mark.len()..s.len()].clone()), .None => (s.clone(), "") } }
+
+priv fn escaped(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c == '.' { out.push_char(c); continue }
+        let one = ""
+        one.push_char(c)
+        for b in std.bytes.of_str(one) { out.push("%"); std.enc.push_hex(mut out, [b], 1) }
+    }
+    out
+}
+
+priv fn unescaped(s: str) -> str { let out = ""; std.enc.push_percent_decode_lossy(mut out, s); out }
+
+/// A link or a key of a Hero, somewhere in what was pasted: `hero-pair:v1:KEY:SECRET?name=..`, `hero://pair/v1/KEY/SECRET?..`, or the
+/// key alone.
+pub fn read_hero(text: str) -> std.Result<HeroLink, str> {
+    let low = text.lower()
+    let (at, sep): (Option<u64>, str) = if place_of(low, "hero-pair:v1:") is .Some(i) { (.Some(i + 13), ":") } else if place_of(low, "hero://pair/v1/") is .Some(i) { (.Some(i + 15), "/") } else { (.None, "") }
+    if at is .Some(from) {
+        let s = ""
+        for c in text[from..text.len()].chars() { if c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '"' || c == '>' || c == '\'' { break }; s.push_char(c) }
+        let (path, query) = cut(s, "?")
+        let (key, secret) = cut(path, sep)
+        let h = HeroLink { key: key.lower(), secret: unescaped(secret) }
+        if !is_key(h.key) { return .Err("This link is not complete: the key of the Hero is not whole") }
+        for pair in query.split("&") {
+            let (name, value) = cut(pair, "=")
+            if name == "name" { h.name = unescaped(value) }
+            if name == "title" { h.title = unescaped(value) }
+        }
+        return .Ok(h)
+    }
+    // 64 letters and figures on their own.
+    let run = ""
+    for c in "$low ".chars() {
+        if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') { run.push_char(c); continue }
+        if is_key(run) { return .Ok(HeroLink { key: run }) }
+        run = ""
+    }
+    .Err("This is no link or key of a Hero")
+}
+
+/// A name for the router of this computer: small letters and figures, and never that of another Hero.
+pub fn free_name(wish: str, key: str, taken: Vec<str>) -> str {
+    let s = ""
+    for c in wish.lower().chars() { if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '_' || c == '-' || c == '.' { s.push_char(c) } else if s != "" && !s.ends_with("_") { s.push("_") } }
+    while s.ends_with("_") || s.ends_with(".") { s = s[0..s.len() - 1].clone() }
+    while s.starts_with(".") { s = s[1..s.len()].clone() }
+    if s == "" || s == "local" || is_key(s) { s = "hero_${key[0..8]}" }
+    if !taken.contains(s) { return s }
+    for n in 2u64..1000 { let t = "${s}_$n"; if !taken.contains(t) { return t } }
+    "hero_${key[0..16]}"
+}

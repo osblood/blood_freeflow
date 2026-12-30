@@ -1,0 +1,202 @@
+/// What the window needs on this computer: hero_proc, which keeps programs running, and hero_router, which reaches the Heroes.
+/// It looks at each start. When all is there nothing is said. What was stopped is started. What is not there, or too old, is
+/// said, and installed after one press, with `lab`: the program of Hero that installs and updates. When that is not there
+/// either, it is fetched first from the build farm.
+namespace freeflow_ui
+
+/// What was found.
+@derive(Copy, Eq)
+pub struct Found { pub proc_there: bool = false, pub proc_answers: bool = false, pub router_there: bool = false, pub router_answers: bool = false, pub router_knows: bool = false }
+
+@derive(Copy, Eq)
+pub enum Need { Nothing, Start, Install, Update }
+
+/// What a person reads. `button`: "" when there is nothing to press.
+@derive(std.Json, Eq)
+pub struct Say { pub what: str = "ready", pub title: str = "", pub line: str = "", pub parts: Vec<Part> = [], pub button: str = "", pub why: str = "" }
+
+@derive(std.Json, Eq)
+pub struct Part { pub name: str, pub line: str, pub state: str }
+
+/// What was done about it so far.
+pub struct Repair { pub busy: bool = false, pub step: str = "", pub why: str = "", pub tries: u64 = 0, pub started: bool = false, pub need: Need = .Nothing }
+
+pub fn need_of(f: Found) -> Need {
+    if f.router_answers && !f.router_knows { return .Update }
+    // One that answers is there, wherever it was started from.
+    if !(f.router_there || f.router_answers) || !(f.proc_there || f.proc_answers) { return .Install }
+    if !f.router_answers || !f.proc_answers { return .Start }
+    .Nothing
+}
+
+pub fn say(f: Found, r: Repair) -> Say {
+    let need = if r.busy { r.need } else { need_of(f) }
+    if need == .Nothing { return Say {} }
+    let parts: Vec<Part> = [
+        Part { name: "Hero Router", line: "reaches your Heroes, and keeps your key", state: if f.router_answers { if f.router_knows { "ready" } else { "too old" } } else if f.router_there { "stopped" } else { "missing" } }
+        Part { name: "Hero Proc", line: "keeps the programs of Hero running", state: if f.proc_answers { "ready" } else if f.proc_there { "stopped" } else { "missing" } }
+    ]
+    if r.busy {
+        return Say { what: "busy", title: match need { .Install => "Installing", .Update => "Updating", _ => "Starting Hero" }, line: r.step.clone(), parts }
+    }
+    if r.why != "" {
+        let title = match need { .Install => "That could not be installed", .Update => "That could not be updated", _ => "Hero does not start on this computer" }
+        return Say { what: "failed", title, line: "Nothing was lost. You can try it again.", parts, button: "Try again", why: r.why.clone() }
+    }
+    match need {
+        .Install => {
+            let n: u64 = 0
+            for p in parts { if p.state == "missing" { n += 1 } }
+            Say { what: "install", title: if n == 1 { "One thing is missing" } else { "Two things are missing" }, line: "Freeflow reaches your Heroes through two small programs on this computer. It installs what is missing, for you only, and nothing else.", parts, button: "Install" }
+        }
+        .Update => Say { what: "update", title: "Hero Router is too old", line: "The one on this computer does not know what Freeflow asks of it. Your key and your Heroes stay as they are.", parts, button: "Update" }
+        // It is started without asking, so this shows only for a moment.
+        _ => Say { what: "busy", title: "Starting Hero", line: "It was not running on this computer", parts }
+    }
+}
+
+// ---- the build farm ----
+
+priv const FARM: str = "https://herobuilds.gent02.grid.tf"
+
+/// The names that the farm has for this computer, the best one first.
+pub fn platforms(system: str, machine: str) -> Vec<str> {
+    let arm = machine == "arm64" || machine == "aarch64"
+    let intel = machine == "x86_64" || machine == "amd64"
+    if system == "Darwin" && arm { return ["macos-arm64"] }
+    if system == "Darwin" && intel { return ["macos-x86_64"] }
+    if system == "Linux" && arm { return ["linux-musl-arm64", "linux-arm64"] }
+    if system == "Linux" && intel { return ["linux-musl-x86_64", "linux-x86_64"] }
+    []
+}
+
+/// The last header of this name: an answer that sends one on has more than one head.
+pub fn header_of(heads: str, name: str) -> str {
+    let out = ""
+    for l in heads.split("\n") { let (k, v) = cut(l, ":"); if k.trim().lower() == name { out = v.trim().clone() } }
+    out
+}
+
+/// The program in a packed file, or why it is not used.
+pub fn unpacked(packed: [u8], sha: str) -> std.Result<Vec<u8>, str> {
+    if sha == "" { return .Err("The build farm did not say how to check what it sent") }
+    if std.enc.hex_32(std.crypto.sha256(packed)) != sha.lower() { return .Err("What came from the build farm is not whole. Nothing was installed") }
+    try { .Ok(std.compress.zstd.decompress(packed, 600000000)?) } catch { _ => .Err("What came from the build farm cannot be unpacked. Nothing was installed") }
+}
+
+/// The last lines of what a program said, without colors: enough to see what went wrong.
+pub fn last_words(text: str) -> str {
+    let lines: Vec<str> = []
+    for l in happ_draw.plain_text(text).split("\n") { let s = l.trim(); if s != "" { lines.push(s.clone()) } }
+    let from = if lines.len() > 4 { lines.len() - 4 } else { 0 }
+    let out = ""
+    for i in from..lines.len() { if out != "" { out.push("\n") }; out.push(lines[i]) }
+    out
+}
+
+// ---- this computer ----
+
+pub struct Here { pub home: str, pub root: str, pub kept: str, pub router: str, pub proc: str }
+
+/// Where things are: as every Hero program finds them.
+pub fn here_of_env() -> Here needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    let root = std.sys.Env.var("PATH_ROOT") ?? "$home/hero"
+    let kept = std.sys.Env.var("PATH_VAR") ?? "$root/var"
+    Here { home, root, kept: "$kept/hfreeflow_ui", router: router_client.router_socket(), proc: rpcbin.socket_of("hero_proc").replace("rpc_bin.sock", "rpc.sock") }
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } }
+
+priv fn answers(socket: str) -> bool needs { std.sys.Net } {
+    try { let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(socket)? }; std.sys.Net.close_quiet(move fd); true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn look_around(h: Here) -> Found needs { std.sys.Fs, std.sys.Net } {
+    let f = Found { proc_there: there("${h.root}/bin/hero_proc"), router_there: there("${h.root}/bin/hero_router"), proc_answers: answers(h.proc) }
+    // The newest thing that Freeflow asks of a router.
+    match over_socket(h.router, "local", "hero_router", "services", "happ_list", "{\"req\":{\"hero\":\"\",\"kind\":\"happs2\"}}") {
+        .Ok(_) => { f.router_answers = true; f.router_knows = true }
+        .Err(e) => { f.router_answers = e.kind != .NoRouter; f.router_knows = f.router_answers && e.kind != .TooOld && e.kind != .NoService }
+    }
+    f
+}
+
+/// Runs a program to its end. What it said is told only when it failed.
+priv fn ran(program: str, args: Vec<str>, seconds: u64) -> std.Result<str, str> needs { std.sys.Process } {
+    let cmd = std.sys.Command { args: args.clone(), timeout_ns: seconds * 1000000000, ..std.sys.command(program) }
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => return .Err("$program: $kind") }
+    if out.status is .Code(0) { .Ok(out.stdout.clone()) } else { .Err(last_words("${out.stdout}\n${out.stderr}")) }
+}
+
+priv fn wait_for(socket: str, seconds: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    for _ in 0..seconds * 5 { if answers(socket) { return true }; std.sys.Clock.sleep(std.time.millis(200)) }
+    false
+}
+
+/// Starts what is stopped, in the order in which they need each other. "" when it went well.
+pub fn start_all(h: Here, f: Found) -> str needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    let proc = "${h.root}/bin/hero_proc"
+    if !f.proc_answers {
+        // As lab does: in a `screen`, or else on its own.
+        if ran(proc, ["--screen"], 60) is .Err(_) && !answers(h.proc) {
+            if ran("/bin/sh", ["-c", "nohup \"$$1\" --server >/dev/null 2>&1 </dev/null &", "sh", proc.clone()], 20) is .Err(why) { return why.clone() }
+        }
+        if !wait_for(h.proc, 30) { return "Hero Proc was started, and does not answer" }
+    }
+    // hero_proc starts what it kept by itself, so the router can be there already.
+    if wait_for(h.router, if f.proc_answers { 0 } else { 15 }) { return "" }
+    let why = if ran(proc, ["service", "start", "hero_router"], 60) is .Err(e) { e.clone() } else { "" }
+    if why != "" && there("${h.home}/.local/bin/lab") { why = if ran("${h.home}/.local/bin/lab", ["service", "hero_router", "start"], 120) is .Err(e) { e.clone() } else { "" } }
+    if wait_for(h.router, 40) { return "" }
+    if why == "" { "Hero Router was started, and does not answer" } else { why }
+}
+
+/// Puts the newest `lab` on this computer.
+priv fn fetch_lab(h: Here) -> str needs { std.sys.Process, std.sys.Fs } {
+    let system = match ran("/usr/bin/uname", ["-s"], 10) { .Ok(s) => s.trim().clone(), .Err(_) => match ran("uname", ["-s"], 10) { .Ok(s) => s.trim().clone(), .Err(why) => return why.clone() } }
+    let machine = match ran("uname", ["-m"], 10) { .Ok(s) => s.trim().clone(), .Err(why) => return why.clone() }
+    let names = platforms(system, machine)
+    if names.len() == 0 { return "There is no Hero for this kind of computer yet ($system, $machine)" }
+    let bin = "${h.home}/.local/bin"
+    let (part, heads) = ("$bin/.lab.part", "$bin/.lab.heads")
+    try { std.sys.Fs.make_dir_all(bin)? } catch { std.sys.IoError { kind, .. } => return "$bin cannot be made: $kind" }
+    defer { std.sys.Fs.remove(part) ?? (); std.sys.Fs.remove(heads) ?? () }
+    let why = ""
+    for name in names {
+        let address = "$FARM/packed/lhumina_code/hero_lab/development/$name/lab?profile=release&wait=true&timeout=600"
+        if ran("curl", ["-sSfL", "--proto", "=https", "--connect-timeout", "20", "--max-time", "900", "-D", heads.clone(), "-o", part.clone(), address], 1000) is .Err(e) { why = e.clone(); continue }
+        let got: std.Result<(Vec<u8>, str), str> = try { .Ok((std.sys.Fs.read(part)?, std.sys.Fs.read_text(heads)?)) } catch { std.sys.IoError { kind, .. } => .Err("$kind"), std.Malformed { .. } => .Err("the answer of the build farm cannot be read") }
+        match got {
+            .Err(e) => why = e
+            .Ok((packed, said)) => match unpacked(packed.view_of(), header_of(said, "x-hero-sha256")) {
+                .Err(e) => why = e
+                .Ok(program) => {
+                    try { std.sys.Fs.write_atomic("$bin/lab", program.view_of())? } catch { std.sys.IoError { kind, .. } => return "$bin/lab cannot be written: $kind" }
+                    return if ran("/bin/chmod", ["+x", "$bin/lab"], 10) is .Err(e) { e.clone() } else { "" }
+                }
+            }
+        }
+    }
+    why
+}
+
+/// Installs or updates after a press, and says each step. "" when it went well.
+pub fn repair(h: Here, need: Need, again: bool, tell: |str| -> ()) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    let lab = "${h.home}/.local/bin/lab"
+    // After a failure lab itself may be what is too old.
+    if again || !there(lab) {
+        tell("Fetching what installs Hero")
+        let why = fetch_lab(h)
+        if why != "" && !there(lab) { return why }
+    }
+    if need == .Install {
+        tell("Fetching and starting Hero. This can take a few minutes")
+        if ran(lab, ["service", "lhumina_code/hero_proc,lhumina_code/hero_router", "--download", "--start"], 1800) is .Err(why) { return why.clone() }
+    } else {
+        // It looks after itself: it goes back to what was there when the new one does not answer.
+        tell("Fetching the newest Hero Router. Your Heroes are away for a moment")
+        if ran(lab, ["service", "lhumina_code/hero_router", "update"], 1800) is .Err(why) { return why.clone() }
+    }
+    if wait_for(h.router, 60) { "" } else { "It was installed, and Hero Router does not answer yet" }
+}

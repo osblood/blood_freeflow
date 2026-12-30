@@ -1,0 +1,26 @@
+/// The colors of the window: paper and clay by day, a dark room with a warm lamp by night.
+namespace freeflow_ui
+
+priv fn ink(l: f32, a: f32, h: f32) -> Option<hero.core.RgbaColor> { .Some(hero.core.oklch(l, a, h)) }
+priv fn shade(a: f32) -> Option<hero.core.RgbaColor> { .Some(hero.core.RgbaColor { a }) }
+
+pub fn look(dark: bool) -> hero.theme.Theme {
+    let d = if dark {
+        hero.theme.ThemeDocument {
+            appearance: .Dark, accent: ink(0.74, 0.12, 48.0), accent_foreground: ink(0.20, 0.03, 48.0)
+            background: ink(0.185, 0.008, 55.0), foreground: ink(0.95, 0.008, 75.0), muted: ink(0.70, 0.014, 65.0)
+            surface: ink(0.235, 0.010, 55.0), surface_foreground: ink(0.95, 0.008, 75.0), surface_secondary: ink(0.275, 0.011, 55.0)
+            default: ink(0.30, 0.012, 55.0), default_foreground: ink(0.95, 0.008, 75.0), border: ink(0.33, 0.012, 55.0), separator: ink(0.30, 0.012, 55.0)
+            danger: ink(0.64, 0.17, 25.0), backdrop: shade(0.55)
+        }
+    } else {
+        hero.theme.ThemeDocument {
+            appearance: .Light, accent: ink(0.58, 0.14, 42.0), accent_foreground: ink(0.99, 0.0, 0.0)
+            background: ink(0.968, 0.008, 78.0), foreground: ink(0.26, 0.018, 55.0), muted: ink(0.52, 0.020, 60.0)
+            surface: ink(0.995, 0.003, 78.0), surface_foreground: ink(0.26, 0.018, 55.0), surface_secondary: ink(0.955, 0.009, 78.0)
+            default: ink(0.925, 0.012, 78.0), default_foreground: ink(0.26, 0.018, 55.0), border: ink(0.90, 0.012, 78.0), separator: ink(0.925, 0.010, 78.0)
+            danger: ink(0.56, 0.18, 27.0), backdrop: shade(0.28)
+        }
+    }
+    d.resolve()
+}

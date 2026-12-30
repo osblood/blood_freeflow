@@ -1,0 +1,23 @@
+/// Freeflow's window: `hfreeflow_ui`. It signs a person in, shows their Heroes and spaces, and draws the picture of a session.
+/// Its screens are hview, in `happ/`; what they ask of the service `here` is answered by this program.
+Package {
+    name: "freeflow_ui"
+    entry: "freeflow_ui.main"
+    ffi: .Some { value: Ffi { symbols: [] } }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "hero.core" }
+        Dep { name: "hero.theme" }
+        Dep { name: "hero" }
+        Dep { name: "hero.scene" }
+        Dep { name: "hero.capture", allow_ffi: true, caps: [.Env, .Fs, .Process, .Stdio] }
+        Dep { name: "happ", caps: [.Fs] }
+        Dep { name: "happ_draw", caps: [.Fs] }
+        Dep { name: "router_client", caps: [.Env, .Net] }
+        Dep { name: "rpcbin" }
+        Dep { name: "command_line" }
+        Dep { name: "ui_debug_api" }
+        Dep { name: "ui_debug", allow_ffi: true }
+    ]
+}

@@ -1,0 +1,57 @@
+namespace freeflow_ui
+
+/// Pieces that more than one screen uses.
+pub const PARTS: str = r##"
+# A page of its own, in the middle, as wide as reads well.
+component Sheet(width: number = 520, back: string = "")
+    event back()
+    Column width="fill" height="fill" grow=true scroll=true
+        Row width="fill" justify=center align=start pad_x=6 pad_top=4 pad_bottom=16
+            Column width=width gap=7
+                if back != ""
+                    Row width="fill"
+                        Row gap=1.5 pad_x=2.5 pad_y=1.5 radius=10 hover_bg="hover" align=center label=back
+                            on click: emit back()
+                            Icon "arrow_left" size=16 tone=mut
+                            Text back size=14 tone=mut
+                slot
+
+# One thing in the middle of the window.
+component Middle(width: number = 420)
+    Column width="fill" height="fill" grow=true align=center justify=center pad_x=6 pad_bottom=12
+        Column width=width gap=6
+            slot
+
+component Title(text: string, sub: string = "", size: int = 30)
+    Column gap=2 width="fill"
+        Text text size=size weight=bold
+        if sub != ""
+            Text sub size=15 tone=mut line=22
+
+# What went wrong, in one line.
+component Fault(text: string = "")
+    if text != ""
+        Row gap=2.5 align=center width="fill" pad_x=3.5 pad_y=2.5 radius=12 bg="tint_danger"
+            Icon "circle_alert" size=16 tone=danger
+            Text text size=13.5 line=19 fill=true
+
+# A way to go on, as a card with a line about it.
+component Way(title: string, line: string = "", icon: string = "", trail: string = "chevron_right")
+    event click()
+    Row gap=4 pad_x=4.5 pad_y=4 radius=18 surface=card hover_bg="hover" align=center width="fill" label=title
+        on click: emit click()
+        if icon != ""
+            Box width=40 height=40 radius=20 bg="soft" align=center justify=center
+                Icon icon size=19 tone=accent
+        Column gap=0.75 fill=true
+            Text title size=16 weight=medium
+            if line != ""
+                Text line size=13.5 tone=mut line=19
+        if trail != ""
+            Icon trail size=17 tone=faint
+
+# The picture of a space: its icon on its color.
+component SpaceIcon(icon: string = "", color: string = "", size: int = 44)
+    Box width=size height=size radius=(double(size) * 0.3) bg=(color != "" ? color + "2e" : "soft") align=center justify=center
+        Icon (icon != "" ? icon : "sparkles") size=(size * 22 / 44) color=(color != "" ? color : "accent")
+"##

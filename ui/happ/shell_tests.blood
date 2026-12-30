@@ -1,0 +1,7 @@
+namespace freeflow_ui
+
+test "nothing is wrong in the screens" {
+    let f = shell()
+    for x in f.prog.problems { dbg("${x.file}:${x.line} ${x.text}") }
+    assert f.prog.problems.len() == 0
+}

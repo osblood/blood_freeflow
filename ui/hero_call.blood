@@ -1,0 +1,231 @@
+/// Calls and live streams to a service of any Hero, through hero_router of this computer. It is asked over its socket, with the
+/// name or the key of the Hero in the path.
+namespace freeflow_ui
+
+/// Why a call gave nothing, as far as a person can do something about it.
+@derive(Copy, Eq)
+pub enum Trouble {
+    /// hero_router of this computer does not answer.
+    NoRouter
+    /// The Hero does not answer.
+    NoAnswer
+    /// The Hero does not run this service.
+    NoService
+    /// The service is there, and does not know what was asked: it is too old.
+    TooOld
+    /// The Hero knows who asks, and says no. Or it does not know them.
+    Refused
+    /// The router of this computer has no Hero by that name or key.
+    Unknown
+    Other
+}
+
+pub struct Fault { pub kind: Trouble, pub text: str }
+
+/// The number that a screen gets with it, as `err.code`.
+pub fn Trouble.code(t: Trouble) -> i64 { match t { .Other => 0, .NoRouter => 1, .NoAnswer => 2, .NoService => 3, .TooOld => 4, .Refused => 5, .Unknown => 6 } }
+
+/// No answer may be larger than this.
+priv const MAX_BODY: u64 = 64000000
+
+/// Whether this can stand in a path as it is.
+pub fn is_plain(s: str) -> bool {
+    if s == "" || s.len() > 200 { return false }
+    for b in std.bytes.of_str(s) { if !(b == '_' || b == '-' || b == '.' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) { return false } }
+    !s.starts_with(".")
+}
+
+/// How everything here asks a Hero. `hero` is the name or the key of one, or `local`. What comes back is the JSON of the result.
+/// The screens in the tests have one with made-up answers.
+pub shareable service Router { fn ask(hero: str, service: str, domain: str, method: str, params: str) -> std.Result<str, Fault> }
+
+pub layer Router.Live(socket: str): Router needs { std.sys.Net } {
+    fn ask(hero: str, service: str, domain: str, method: str, params: str) -> std.Result<str, Fault> { over_socket(socket, hero, service, domain, method, params) }
+}
+
+/// Asks hero_router of this computer itself.
+pub fn router(domain: str, method: str, params: str) -> std.Result<str, Fault> needs { Router } { Router.ask("local", "hero_router", domain, method, params) }
+
+/// One call.
+pub fn over_socket(socket: str, hero: str, service: str, domain: str, method: str, params: str) -> std.Result<str, Fault> needs { std.sys.Net } {
+    if !is_plain(hero) || !is_plain(service) || !is_plain(domain) || !is_plain(method) { return .Err(Fault { kind: .Other, text: "This cannot be asked" }) }
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}"
+    let sent = "POST /$hero/$service/api/$domain/rpc HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+    let got: Vec<u8> = []
+    try {
+        let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(socket)? }
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, std.bytes.of_str(sent))?
+        let rx = std.bytes.Bytes.new()
+        while rx.len() < MAX_BODY { if std.sys.Net.recv_upto(fd, mut rx, 65536)? == 0 || is_whole(rx.view_of()) { break } }
+        got = std.bytes.Bytes.into_vec(move rx)
+    } catch { std.sys.IoError { kind, .. } => return .Err(Fault { kind: .NoRouter, text: "$kind" }) }
+    let (status, text) = split_answer(got.view_of())
+    read_answer(status, text)
+}
+
+/// Whether all of an answer with a length is there. One in chunks ends when the other side closes.
+priv fn is_whole(b: [u8]) -> bool {
+    let .Some(at) = head_end(b) else { return false }
+    let .Some(n) = length_of(std.text.from_utf8_lossy(b[0..at])) else { return false }
+    b.len() >= at + 4 + n
+}
+
+priv fn head_end(b: [u8]) -> Option<u64> {
+    if b.len() < 4 { return .None }
+    for i in 0..b.len() - 3 { if b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n' { return .Some(i) } }
+    .None
+}
+
+priv fn length_of(head: str) -> Option<u64> {
+    let low = head.lower()
+    for l in low.split("\r\n") { if l.starts_with("content-length:") { return try std.text.parse_u64(l[15..l.len()].trim()) } }
+    .None
+}
+
+/// The status of an answer over HTTP, and its text.
+pub fn split_answer(b: [u8]) -> (u64, str) {
+    let .Some(at) = head_end(b) else { return (0, "") }
+    let head = std.text.from_utf8_lossy(b[0..at]).lower()
+    let status: u64 = 0
+    for l in head.split("\r\n") { let w = l.split(" "); if w.len() > 1 { status = std.text.parse_u64(w[1]) ?? 0 }; break }
+    let rest = b[at + 4..b.len()]
+    if head.contains("transfer-encoding: chunked") { let (whole, _) = unchunk(rest); return (status, std.text.from_utf8_lossy(whole.view_of())) }
+    let n = std.num.min(length_of(head) ?? rest.len(), rest.len())
+    (status, std.text.from_utf8_lossy(rest[0..n]))
+}
+
+/// The bytes of the chunks that are all there, and how far that is.
+pub fn unchunk(b: [u8]) -> (Vec<u8>, u64) {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while true {
+        let (n, k) = (0u64, i)
+        while k < b.len() && std.enc.hex_nibble(b[k]) is .Some(d) { n = n * 16 + d.to_u64(); k += 1; if n > MAX_BODY { return (out, i) } }
+        while k < b.len() && b[k] != '\n' { k += 1 }
+        if k >= b.len() || k + 1 + n + 2 > b.len() { return (out, i) }
+        for j in k + 1..k + 1 + n { out.push(b[j]) }
+        i = k + 1 + n + 2
+        if n == 0 { return (out, i) }
+    }
+    (out, i)
+}
+
+/// What an answer says: its result, or what is in the way. The answers of a far Hero carry their error as text in text.
+pub fn read_answer(status: u64, text: str) -> std.Result<str, Fault> {
+    let doc = std.json.Doc.parse(text) catch { std.json.Bad { .. } => return .Err(trouble_of(status, 0, text)) }
+    if doc.root().get("result") is .Some(r) { return .Ok(r.encode()) }
+    let .Some(e) = doc.root().get("error") else { return .Err(trouble_of(status, 0, text)) }
+    let told_status = if doc.root().get("status") is .Some(s) { s.as_u64() ?? status } else { status }
+    if e.as_str() is .Some(inner) {
+        // What the other router said, when that is an answer of its own.
+        let deeper = std.json.Doc.parse(inner) catch { std.json.Bad { .. } => return .Err(trouble_of(told_status, 0, inner)) }
+        if deeper.root().get("error") is .Some(_) || deeper.root().get("result") is .Some(_) { return read_answer(told_status, inner) }
+        return .Err(trouble_of(told_status, 0, inner))
+    }
+    let code: i64 = if e.get("code") is .Some(c) { c.as_i64() ?? 0 } else { 0 }
+    let said: str = if e.get("message") is .Some(m) { m.as_str() ?? "" } else { "" }
+    let more: str = if e.get("data") is .Some(d) { d.encode() } else { "" }
+    let f = trouble_of(told_status, code, "$said $more")
+    .Err(Fault { kind: f.kind, text: if said == "" { f.text } else { said } })
+}
+
+/// The kinds of trouble, by what routers and services say.
+priv fn trouble_of(status: u64, code: i64, text: str) -> Fault {
+    let t = text.lower()
+    let kind: Trouble =
+        if t.contains("unknown_service") || t.contains("no service named") || t.contains("socket_absent") || t.contains("socket is not present") { .NoService }
+        else if t.contains("is not a node on this router") { .Unknown }
+        else if code == -32601 || t.contains("method not found") { .TooOld }
+        else if t.contains("no reply received") || t.contains("does not answer") || t.contains("unreachable") || t.contains("timed out") || status == 504 || status == 502 || status == 503 { .NoAnswer }
+        else if status == 401 || status == 403 || code == -32003 || code == -32001 || t.contains("not allowed") || t.contains("forbidden") || t.contains("no access") || t.contains("not granted") || t.contains("denied") { .Refused }
+        else if status == 0 { .NoRouter }
+        else { .Other }
+    let said = text.trim().clone()
+    Fault { kind, text: if said == "" { "The answer was empty" } else { said } }
+}
+
+/// The answer to a screen, in the form of a service.
+pub fn wrap(t: std.Result<str, Fault>) -> std.Result<str, str> {
+    match t {
+        .Ok(x) => .Ok("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":$x}")
+        .Err(f) => .Ok("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":${f.kind.code()},\"message\":${std.json.encode(f.plain())}}}")
+    }
+}
+
+/// What a person reads. Services answer in words for people, what lies between here and there does not.
+pub fn Fault.plain(f: Fault) -> str {
+    match f.kind {
+        .NoRouter => "Hero on this computer does not answer"
+        .NoAnswer => "The Hero does not answer now. Try again in a moment"
+        .NoService => "Freeflow does not run on this Hero now. Try again in a moment"
+        .TooOld => "This Hero is too old for that. Update it first"
+        .Unknown => "This computer does not know that Hero any more. Add it again"
+        .Refused | .Other => f.text.clone()
+    }
+}
+
+/// Follows the events of a domain until they end, or `go_on` says no. That is asked at least four times in a second.
+pub fn follow(socket: str, hero: str, service: str, domain: str, query: str, tell: |router_client.Heard| -> (), go_on: || -> bool) needs { std.sys.Net, std.sys.Poll } {
+    if !is_plain(hero) || !is_plain(service) || !is_plain(domain) { tell(.Over { why: "This cannot be followed" }); return }
+    let sent = "GET /$hero/$service/api/$domain/events?$query HTTP/1.1\r\nHost: local\r\nAccept: text/event-stream\r\n\r\n"
+    let why = try {
+        let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(socket)? }
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, std.bytes.of_str(sent))?
+        events(fd, tell, go_on)?
+    } catch { std.sys.IoError { kind, .. } => "$kind" }
+    tell(.Over { why })
+}
+
+priv fn events(fd: std.os.Fd, tell: |router_client.Heard| -> (), go_on: || -> bool) -> str needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    let ready: Vec<std.sys.PollEvent> = []
+    let rx = std.bytes.Bytes.new()
+    let (begun, chunked) = (false, false)
+    // The pieces come together as bytes: a letter can lie in two of them.
+    let held = std.bytes.Bytes.new()
+    while true {
+        if !go_on() { return "" }
+        if std.sys.Poll.wait(mut poll, mut ready, .Some(250000000))? == 0 { continue }
+        if std.sys.Net.recv_upto(fd, mut rx, 65536)? == 0 {
+            if begun { return "" }
+            let (status, text) = split_answer(rx.view_of())
+            return if read_answer(status, text) is .Err(f) { f.text.clone() } else { "It ended" }
+        }
+        if !begun {
+            let .Some(at) = head_end(rx.view_of()) else { continue }
+            let head = std.text.from_utf8_lossy(rx.view_of()[0..at]).lower()
+            if !head.split("\r\n")[0].contains(" 200") {
+                if !is_whole(rx.view_of()) { continue }
+                let (status, text) = split_answer(rx.view_of())
+                return if read_answer(status, text) is .Err(f) { f.text.clone() } else { "It ended" }
+            }
+            chunked = head.contains("transfer-encoding: chunked")
+            rx.consume(at + 4)
+            begun = true
+            tell(.Open)
+        }
+        if chunked { let (more, used) = unchunk(rx.view_of()); held.push_bytes(more.view_of()); rx.consume(used) }
+        else { held.push_bytes(rx.view_of()); rx.clear() }
+        // Only what ends in an empty line is told, and that end is never inside a letter.
+        let end = last_gap(held.view_of())
+        if end > 0 {
+            let _ = router_client.said(std.text.from_utf8_lossy(held.view_of()[0..end]), tell)
+            held.consume(end)
+        }
+    }
+    ""
+}
+
+/// Where the last empty line ends, 0 when there is none.
+priv fn last_gap(b: [u8]) -> u64 {
+    let i = b.len()
+    while i >= 2 {
+        if b[i - 1] == '\n' && (b[i - 2] == '\n' || (i >= 4 && b[i - 2] == '\r' && b[i - 3] == '\n')) { return i }
+        i -= 1
+    }
+    0
+}

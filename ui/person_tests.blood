@@ -1,0 +1,74 @@
+namespace freeflow_ui
+
+/// Answers as hero_router gives them. `seen` has the methods that were asked, never what they brought.
+priv layer Router.Keys(seen: std.sync.Mutex<Vec<str>>, device: bool): Router {
+    fn ask(hero: str, service: str, domain: str, method: str, params: str) -> std.Result<str, Fault> {
+        seen.with { mut s => s.push(method.clone()) }
+        let bad: std.Result<str, Fault> = .Err(Fault { kind: .Other, text: "decryption failed: wrong passphrase or tampered envelope" })
+        match method {
+            "master_list" => .Ok("[{\"id\":\"AB\",\"public_fingerprint\":\"4E5F60\",\"status\":\"active\",\"label\":\"Ann\",\"unlocked\":false},{\"id\":\"CD\",\"public_fingerprint\":\"5f607182\",\"status\":\"revoked\",\"label\":\"Old\",\"unlocked\":false}]")
+            "master_create_mnemonic" => .Ok("{\"id\":\"AB\",\"mnemonic\":\"a b c d e f g h i j k l\"}")
+            "master_import_mnemonic" => if params.contains("zebra") { .Err(Fault { kind: .Other, text: "invalid mnemonic: checksum" }) } else { .Ok("\"AB\"") }
+            "master_import_file" => if params.contains("the right one") { .Ok("\"ab\"") } else { bad }
+            "master_unlock" => if params.contains("the right one") { .Ok("true") } else { bad }
+            "working_list" => .Ok(if device { "[{\"id\":\"1\",\"subkey_fingerprint\":\"FF01\",\"purpose\":\"sign\",\"status\":\"active\",\"expires_at\":\"2027-12-01T00:00:00Z\"}]" } else { "[{\"id\":\"1\",\"subkey_fingerprint\":\"FF01\",\"purpose\":\"sign\",\"status\":\"active\",\"expires_at\":\"2026-12-31T00:00:00Z\"}]" })
+            "master_certificate" => .Ok("\"CERT\"")
+            "working_enroll_remote" => .Ok("{\"working_id\":\"2\",\"sign_fingerprint\":\"ff02\",\"enrollment\":\"{}\"}")
+            "working_approve_remote" => if params.contains("2027-12-30T") { .Ok("{\"certificate\":\"CERT2\"}") } else { .Err(Fault { kind: .Other, text: "wrong day" }) }
+            "working_activate_remote" => .Ok("{\"working_ids\":[\"2\"],\"sign_fingerprint\":\"ff02\",\"expires_at\":\"\"}")
+            _ => .Ok("true")
+        }
+    }
+}
+
+// 30 December 2026.
+priv const NOW: i64 = 1798588800
+priv const ANN: Person = Person { id: "AB", key: "4e5f60", name: "Ann" }
+
+priv fn with_enter(log: view std.sync.Mutex<Vec<str>>, device: bool, password: str) -> std.Result<bool, str> { provide { Router.Keys(log, device) } { enter(ANN, password, NOW) } }
+priv fn with_make(log: view std.sync.Mutex<Vec<str>>, name: str, password: str) -> std.Result<NewKey, str> { provide { Router.Keys(log, true) } { make_key(name, password, NOW) } }
+priv fn with_words(log: view std.sync.Mutex<Vec<str>>, words: str) -> std.Result<Person, str> { provide { Router.Keys(log, true) } { bring_words("Ann", words, "the right one", NOW) } }
+priv fn with_file(log: view std.sync.Mutex<Vec<str>>, file: str, password: str) -> std.Result<Person, str> { provide { Router.Keys(log, true) } { bring_file(file, password, NOW) } }
+priv fn with_people(log: view std.sync.Mutex<Vec<str>>) -> std.Result<Vec<Person>, Fault> { provide { Router.Keys(log, true) } { people() } }
+
+test "a password opens the key, and the key is shut again" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    assert with_enter(log, true, "the right one") is .Ok(true)
+    assert with_enter(log, true, "guess") is .Err("That is not your password")
+    assert std.sync.Mutex.into_inner(move log) == ["master_unlock", "working_list", "master_lock", "master_unlock"]
+}
+
+test "a computer without a key that lasts gets one" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    assert with_enter(log, false, "the right one") is .Ok(true)
+    assert std.sync.Mutex.into_inner(move log) == ["master_unlock", "working_list", "master_certificate", "working_enroll_remote", "working_approve_remote", "working_activate_remote", "master_lock"]
+}
+
+test "a new key shows its words once" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    assert with_make(log, " ", "the right one") is .Err(_)
+    assert with_make(log, "Ann", "short") is .Err("Your password needs at least 12 characters")
+    assert with_make(log, "Ann", "the right one") is .Ok(NewKey { who: Person { name: "Ann", .. }, words: "a b c d e f g h i j k l", why: "" })
+    // Something goes wrong after it: the words are there all the same.
+    assert with_make(log, "Ann", "another password") is .Ok(NewKey { words: "a b c d e f g h i j k l", why: "That is not your password", .. })
+    assert std.sync.Mutex.into_inner(move log)[0] == "master_create_mnemonic"
+}
+
+test "a key comes back with its 12 words or its file" {
+    assert words_of(" 1. Apple\n2. bear,  CAT ") == "apple bear cat" && words_of("") == ""
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    assert with_words(log, "one two") is .Err("These are 2 words: a key has 12")
+    assert with_words(log, "") is .Err("Type your 12 words first")
+    assert with_words(log, "a b c d e f g h i j k zebra") is .Err("These 12 words are no key. Look at each word and their order")
+    assert with_words(log, "a b c d e f g h i j k l") is .Ok(Person { key: "4e5f60", .. })
+    assert with_file(log, "", "x") is .Err(_)
+    assert with_file(log, "a.hero-master", "x") is .Err(_)
+    assert with_file(log, "a.hero-master", "the right one") is .Ok(Person { id: "AB", .. })
+    let _ = std.sync.Mutex.into_inner(move log)
+}
+
+test "only keys that can be used are shown" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    assert with_people(log) is .Ok(all) && all == [ANN]
+    let _ = std.sync.Mutex.into_inner(move log)
+}

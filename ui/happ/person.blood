@@ -1,0 +1,200 @@
+namespace freeflow_ui
+
+/// Who it is: somebody new, somebody with a key, or somebody who was here before. What is typed as a password or as words is
+/// taken away when it was used, and when the person leaves the screen.
+pub const PERSON: str = r##"
+import "widgets/parts"
+component SignIn(people: [{}] = [], last: string = "", newly: bool = false)
+    event signed()
+    # "", new, bring, words, file
+    state way: string = ""
+    state picked: string = ""
+    state others: bool = false
+    state name: string = ""
+    state password: string = ""
+    state again: string = ""
+    state words: string = ""
+    state file: string = ""
+    state fault: string = ""
+
+    let before = people.filter(p, p.key == last)
+    let one = people.filter(p, p.id == picked).first().orValue(others ? {} : before.first().orValue(size(people) == 1 ? people[0] : {}))
+    let short = password != "" && size(password) < 12
+    let differs = again != "" && again != password
+
+    action enter(id: string, password: string) = call here.person.enter(id=id, password=password)
+        on ok
+            set password = ""
+            emit signed()
+        on err
+            set password = ""
+            set fault = err.message
+    action make(name: string, password: string) = call here.person.make(name=name, password=password)
+        on ok
+            set password = ""
+            set again = ""
+        on err: set fault = err.message
+    action written() = call here.person.written()
+        on ok: emit signed()
+        on err: set fault = err.message
+    action by_words(name: string, words: string, password: string) = call here.person.bring_words(name=name, words=words, password=password)
+        on ok
+            set password = ""
+            set again = ""
+            set words = ""
+            emit signed()
+        on err: set fault = err.message
+    action by_file(file: string, password: string) = call here.person.bring_file(file=file, password=password)
+        on ok
+            set password = ""
+            emit signed()
+        on err
+            set password = ""
+            set fault = err.message
+    query files = here.person.files()
+        when way == "file"
+        refresh every 3s
+
+    if make.?result.?words.orValue("") != ""
+        NewWords make.result.words why=make.?result.?why.orValue("") busy=written.running fault=fault
+            on done: written()
+    elif way == "new"
+        Sheet width=420 back="Back"
+            on back
+                set way = ""
+                set password = ""
+                set again = ""
+                set fault = ""
+            Title "Make your key" sub="It is who you are on every Hero. It stays on this computer, behind a password."
+            Column gap=5 width="fill"
+                Field "Your name"
+                    TextInput value<=>name placeholder="How others see you" label="Your name" focus=true width="fill"
+                Field "Password" error=(short ? "At least 12 characters" : "") hint="At least 12 characters. Nobody can reset it for you."
+                    SecretInput value<=>password label="Password"
+                Field "The same again" error=(differs ? "These two are not the same" : "")
+                    SecretInput value<=>again label="Password again"
+                Fault fault
+                Button "Make my key" tone=primary size=lg fill=true full=true busy=make.running disabled=(name.trim() == "" || size(password) < 12 || again != password || make.running)
+                    on click
+                        set fault = ""
+                        make(name=name, password=password)
+    elif way == "bring"
+        Sheet width=460 back="Back"
+            on back: set way = ""
+            Title "Bring your key here"
+            Column gap=3 width="fill"
+                Way "I have my 12 words" line="The ones you wrote down when your key was made" icon="list_ordered"
+                    on click: set way = "words"
+                Way "I have a key file" line="A file that another computer saved for you" icon="file"
+                    on click: set way = "file"
+    elif way == "words"
+        Sheet width=460 back="Back"
+            on back
+                set way = "bring"
+                set words = ""
+                set password = ""
+                set again = ""
+                set fault = ""
+            Title "Your 12 words" sub="Type them in their order, with a space between."
+            Column gap=5 width="fill"
+                TextArea value<=>words rows=3 placeholder="apple river …" label="Your 12 words" focus=true width="fill"
+                Field "Your name"
+                    TextInput value<=>name placeholder="How others see you" label="Your name" width="fill"
+                Field "A password for this computer" error=(short ? "At least 12 characters" : "") hint="At least 12 characters"
+                    SecretInput value<=>password label="Password"
+                Field "The same again" error=(differs ? "These two are not the same" : "")
+                    SecretInput value<=>again label="Password again"
+                Fault fault
+                Button "Sign in" tone=primary size=lg fill=true full=true busy=by_words.running disabled=(words.trim() == "" || size(password) < 12 || again != password || by_words.running)
+                    on click
+                        set fault = ""
+                        by_words(name=name, words=words, password=password)
+    elif way == "file"
+        Sheet width=460 back="Back"
+            on back
+                set way = "bring"
+                set password = ""
+                set fault = ""
+            Title "Your key file" sub="Put it in your downloads, and it shows here."
+            Column gap=5 width="fill"
+                if files.?value.orValue([]) == []
+                    Column width="fill" surface=card pad_y=4 pad_x=5
+                        EmptyState (files.loading ? "Looking in your downloads…" : "No key file in your downloads yet") icon="folder"
+                else
+                    Column gap=2 width="fill"
+                        for f in files.value key f max 30
+                            Row gap=3 pad_x=4 pad_y=3 radius=14 surface=card border=(f == file ? "accent" : "false") hover_bg="hover" align=center width="fill" label=f
+                                on click: set file = f
+                                Icon "file" size=17 tone=mut
+                                Text f size=14 fill=true nowrap=true
+                                if f == file
+                                    Icon "check" size=17 tone=accent
+                Field "Its password" hint="The one that was chosen when the file was made"
+                    SecretInput value<=>password label="Password"
+                        on enter: if file != "" && password != "": by_file(file=file, password=password)
+                Fault fault
+                Button "Sign in" tone=primary size=lg fill=true full=true busy=by_file.running disabled=(file == "" || password == "" || by_file.running)
+                    on click
+                        set fault = ""
+                        by_file(file=file, password=password)
+    elif size(people) == 0
+        Middle width=440
+            Title "Welcome to Freeflow" sub="Your spaces, on your own Heroes." size=34
+            Column gap=3 width="fill"
+                Way "I am new here" line="Make a key. It takes a minute." icon="sparkles"
+                    on click: set way = "new"
+                Way "I have a key" line="From another computer, or from Hero Navigator" icon="key"
+                    on click: set way = "bring"
+    elif one == {}
+        Middle width=440
+            Title "Who are you?" size=34
+            Column gap=2.5 width="fill"
+                for p in people key p.id max 20
+                    Way p.name icon="user"
+                        on click
+                            set picked = p.id
+                            set fault = ""
+            Row gap=5 align=center
+                Link "Make a new key"
+                    on click: set way = "new"
+                Link "Bring a key here"
+                    on click: set way = "bring"
+    else
+        Middle width=380
+            Title one.name sub="Type your password to go on." size=34
+            Column gap=4 width="fill"
+                SecretInput value<=>password placeholder="Password" label="Password" focus=true
+                    on enter
+                        if password != "": set fault = ""
+                        if password != "": enter(id=one.id, password=password)
+                Fault fault
+                Button "Sign in" tone=primary size=lg fill=true full=true busy=enter.running disabled=(password == "" || enter.running)
+                    on click
+                        set fault = ""
+                        enter(id=one.id, password=password)
+            Row
+                Link "Someone else"
+                    on click
+                        set others = true
+                        set picked = ""
+                        set password = ""
+                        set fault = ""
+                        if size(people) == 1: set way = "bring"
+
+component NewWords(words: string, why: string = "", busy: bool = false, fault: string = "")
+    event done()
+    state sure: bool = false
+    Middle width=520
+        Title "Write these 12 words down" sub="On paper, in this order. They are the only way back to your key when this computer is lost. They show only this once."
+        Column width="fill" surface=card padding=5 gap=3
+            for r in [0, 1, 2, 3] key r
+                Row width="fill" gap=3
+                    for c in [0, 1, 2] key c
+                        Row gap=2 fill=true align=center
+                            Text string(r + c * 4 + 1) size=13 tone=faint width=20
+                            Text words.split(" ")[?(r + c * 4)].orValue("") size=17 weight=medium
+        Checkbox "I wrote them down, and keep them where nobody else looks" value<=>sure
+        Fault (fault != "" ? fault : why)
+        Button "Go on" tone=primary size=lg fill=true full=true busy=busy disabled=(!sure || busy)
+            on click: emit done()
+"##

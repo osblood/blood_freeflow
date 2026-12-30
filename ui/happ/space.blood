@@ -1,0 +1,144 @@
+namespace freeflow_ui
+
+/// A space of its own: made new, or changed. What it is now comes with the way here.
+pub const SPACE: str = r##"
+view space "Space"
+import "widgets/parts"
+
+state hero: string = ""
+state title: string = ""
+state sid: string = ""
+state name: string = ""
+state description: string = ""
+state services: [string] = []
+state icon: string = ""
+state color: string = ""
+state find: string = ""
+state fault: string = ""
+state looks: bool = false
+
+query offered = here.space.space_services(hero=hero)
+
+action make() = call here.space.space_make(hero=hero, req={name=name.trim(), description=description.trim(), services=services, theme={icon=icon, color=color}})
+    on ok: begin(space=result.sid, called=result.name)
+    on err: set fault = err.message
+action change() = call here.space.space_change(hero=hero, req={sid=sid, name=name.trim(), description=description.trim(), services=services, theme={icon=icon, color=color}})
+    on ok: go back
+    on err: set fault = err.message
+action begin(space: string, called: string) = call here.session.session_begin(hero=hero, req={space_sid=space})
+    on ok
+        go main
+        go session(hero=hero, title=title, space=space, name=called, sid=result.sid)
+    on err: set fault = err.message
+
+# `hero_doc_generator` is Doc generator.
+fn words(s: string) -> string = cel.bind(w, (s.startsWith("hero_") ? s.substring(5) : s).replace("_", " "), w.substring(0, 1).upperAscii() + w.substring(1))
+let icons = ["sparkles", "house", "briefcase", "users", "heart", "book_open", "calendar", "chart_line", "folder", "message_circle", "rocket", "star", "headphones", "wallet", "server", "globe"]
+let colors = ["", "#d9774a", "#c2577a", "#8a63d2", "#4f7fd9", "#2f9e8f", "#5b9a4c", "#c79a2b", "#7d7a75"]
+let all = offered.?value.orValue([])
+let hits = all.filter(s, find.trim() == "" || words(s).lowerAscii().contains(find.trim().lowerAscii()) || s.contains(find.trim().lowerAscii()))
+let busy = make.running || change.running || begin.running
+
+Sheet width=560 back=(sid == "" ? "Your Heroes" : "Back")
+    on back: go back
+    Row gap=4 align=center width="fill"
+        SpaceIcon icon color=color size=60
+        Column gap=0.5 fill=true
+            Text (sid == "" ? "New space" : "Edit space") size=30 weight=bold nowrap=true
+            Text ("On " + title) size=14 tone=mut nowrap=true
+        Button (looks ? "Done" : "Icon and color") tone=quiet size=sm
+            on click: set looks = !looks
+    if looks
+        Column gap=5 width="fill" surface=card padding=5
+            Field "Icon"
+                Row gap=1.5 wrap=true width="fill"
+                    for i in icons key i max 30
+                        Box width=40 height=40 radius=14 bg=(icon == i || (icon == "" && i == "sparkles") ? "soft" : "clear") hover_bg="hover" align=center justify=center label=words(i)
+                            on click: set icon = i
+                            Icon i size=19 tone=(icon == i || (icon == "" && i == "sparkles") ? "accent" : "mut")
+            Field "Color"
+                Row gap=2 wrap=true width="fill" align=center
+                    for c in colors key c max 30
+                        Box width=34 height=34 radius=17 border=(color == c ? "accent" : "false") align=center justify=center label=(c == "" ? "The usual color" : c)
+                            on click: set color = c
+                            Box width=24 height=24 radius=12 bg=(c == "" ? "solid_accent" : c)
+    Column gap=6 width="fill"
+        Field "Name"
+            TextInput value<=>name placeholder="What is it about?" label="Name" focus=true width="fill"
+        Field "Description"
+            TextArea value<=>description rows=2 placeholder="In a sentence or two, when the name does not say it" label="Description" width="fill"
+        Field "What it works with" hint=(size(services) == 0 ? "You can choose this later too. Only what you choose here can be put in the space." : "")
+            Column gap=3 width="fill"
+                if size(services) > 0
+                    Row gap=1.5 wrap=true width="fill"
+                        for s in services key s max 60
+                            Chip words(s) on=true
+                                on click: set services = services.filter(x, x != s)
+                if size(all) > 10
+                    TextInput value<=>find placeholder=("Find one of " + string(size(all))) label="Find a service" width="fill"
+                Row gap=1.5 wrap=true width="fill"
+                    for s in hits.filter(x, !(x in services)) key s max 24
+                        Chip words(s)
+                            on click
+                                set services = services + [s]
+                                set find = ""
+                if size(hits.filter(x, !(x in services))) > 24
+                    Text (string(size(hits.filter(x, !(x in services))) - 24) + " more: type a part of the name") size=13 tone=mut
+                if offered.?error.?message.orValue("") != ""
+                    Fault offered.error.message
+        Fault fault
+        Button (sid == "" ? "Make the space" : "Save") tone=primary size=lg fill=true full=true busy=busy disabled=(name.trim() == "" || busy)
+            on click
+                set fault = ""
+                if sid == "": make()
+                if sid != "": change()
+"##
+
+/// The sessions of a person in a space, the last one first.
+pub const EARLIER: str = r##"
+view earlier "Earlier sessions"
+import "widgets/parts"
+
+state hero: string = ""
+state title: string = ""
+state space: string = ""
+state name: string = ""
+query mine = here.session.session_mine(hero=hero, space_sid=space)
+    refresh every 30s
+action begin() = call here.session.session_begin(hero=hero, req={space_sid=space})
+    on ok: go session(hero=hero, title=title, space=space, name=name, sid=result.sid)
+    on err: toast danger err.message
+action drop(sid: string) = call here.session.session_drop(hero=hero, sid=sid)
+    confirm {title="Delete this session?", effect="Its steps go. What you did in the services stays.", verb="Delete", tone="danger"}
+    on ok: reload mine
+    on err: toast danger err.message
+let all = mine.?value.orValue([])
+
+Sheet width=560 back="Your Heroes"
+    on back: go back
+    Row gap=3 align=center width="fill"
+        Column gap=1 fill=true
+            Text name size=30 weight=bold nowrap=true
+            Text "Earlier sessions" size=15 tone=mut
+        Button "New session" icon="plus" busy=begin.running disabled=begin.running
+            on click: begin()
+    if mine.?error.?message.orValue("") != ""
+        Fault mine.error.message
+        Button "Try again"
+            on click: reload mine
+    elif size(all) > 0
+        Column width="fill" surface=card pad_x=2 pad_y=2 gap=0
+            for s in all key s.sid max 200
+                Row gap=3 pad_x=3.5 pad_y=3 radius=14 hover_bg="hover" align=center width="fill" label=("Go on with " + s.last)
+                    on click: go session(hero=hero, title=title, space=space, name=name, sid=s.sid)
+                    Column gap=0.5 fill=true
+                        Text (s.last == "" ? "Just opened" : s.last) size=15 weight=medium nowrap=true
+                        Text (ago(at(s.last_at)) + ", " + (s.steps == 1 ? "1 step" : string(s.steps) + " steps")) size=13 tone=mut
+                    IconButton "trash" label="Delete this session"
+                        on click: drop(sid=s.sid)
+    elif !mine.loading
+        Column width="fill" pad_y=8
+            EmptyState "No earlier sessions" icon="history" sub="Each time you open this space, a session begins. You find them here."
+
+fn at(t: any) -> int = !string(t).matches("^[0-9]+$") ? int(timestamp(string(t))) : int(t) > 100000000000 ? int(t) / 1000 : int(t)
+"##

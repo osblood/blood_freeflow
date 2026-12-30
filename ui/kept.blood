@@ -1,0 +1,63 @@
+/// What this computer keeps for the window, in `$PATH_VAR/hfreeflow_ui/kept.json`: who signed in last, and which Heroes each person
+/// added or took away here. Nothing in it is a secret.
+namespace freeflow_ui
+
+@derive(std.Json, Eq)
+pub struct Kept {
+    /// The user key of who signed in last.
+    pub last: str = ""
+    pub people: Vec<KeptPerson> = []
+}
+
+@derive(std.Json, Eq)
+pub struct KeptPerson {
+    pub key: str = ""
+    pub heroes: Vec<KeptHero> = []
+    /// Heroes that the ledger has, and that were taken off the list here.
+    pub off: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct KeptHero { pub key: str = "", pub title: str = "" }
+
+pub fn read_kept(dir: str) -> Kept needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text("$dir/kept.json")? } catch { _ => return Kept {} }
+    std.json.decode<Kept>(text) catch {
+        std.json.Bad { .. } => {
+            // It is put aside, and not written over.
+            std.sys.Fs.rename("$dir/kept.json", "$dir/kept.broken.json") ?? ()
+            Kept {}
+        }
+    }
+}
+
+/// "" when it is written.
+pub fn write_kept(dir: str, k: Kept) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write_atomic("$dir/kept.json", std.bytes.of_str(std.json.encode(k)))?; "" } catch { std.sys.IoError { kind, path, .. } => "$path cannot be written: $kind" }
+}
+
+pub fn Kept.of(k: Kept, person: str) -> KeptPerson { for p in k.people { if p.key == person { return p.clone() } }; KeptPerson { key: person.clone() } }
+
+pub fn Kept.put(mut k: Kept, p: KeptPerson) {
+    for i in 0..k.people.len() { if k.people[i].key == p.key { k.people[i] = p.clone(); return } }
+    k.people.push(p.clone())
+}
+
+/// A Hero is added, or gets another title.
+pub fn Kept.add(mut k: Kept, person: str, h: KeptHero) {
+    let p = k.of(person)
+    p.off.retain { x => x != h.key }
+    let there = false
+    for i in 0..p.heroes.len() { if p.heroes[i].key == h.key { there = true; if h.title != "" { p.heroes[i].title = h.title.clone() } } }
+    if !there { p.heroes.push(h.clone()) }
+    k.put(p)
+}
+
+/// It is off the list. `listed`: the ledger still has it, so it has to be remembered.
+pub fn Kept.remove(mut k: Kept, person: str, hero: str, listed: bool) {
+    let p = k.of(person)
+    p.heroes.retain { h => h.key != hero }
+    p.off.retain { x => x != hero }
+    if listed { p.off.push(hero.clone()) }
+    k.put(p)
+}

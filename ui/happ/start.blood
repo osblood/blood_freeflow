@@ -1,0 +1,40 @@
+namespace freeflow_ui
+
+/// What this computer needs, before anything else: shown only when something is missing, too old, or on its way.
+pub const START: str = r##"
+import "widgets/parts"
+component Starting()
+    query look = here.start.look()
+        refresh every 1s
+    action repair() = call here.start.repair()
+        on ok: reload look
+        on err: toast danger err.message
+    let now = look.?value.orValue({})
+    let what = now.?what.orValue("busy")
+    Middle width=460
+        Column gap=3 width="fill" align=center
+            if what == "busy"
+                Spinner ""
+            else
+                Box width=64 height=64 radius=32 bg=(what == "failed" ? "tint_danger" : "soft") align=center justify=center
+                    Icon (what == "failed" ? "circle_alert" : what == "update" ? "refresh_cw" : "download") size=28 tone=(what == "failed" ? "danger" : "accent")
+            Text now.?title.orValue("One moment") size=26 weight=bold center=true
+            Text now.?line.orValue("") size=15 tone=mut line=22 center=true
+        if what == "install" || what == "update" || what == "failed"
+            Column width="fill" surface=card pad_x=5 pad_y=2
+                for i, p in now.?parts.orValue([]) key p.name max 4
+                    if i > 0
+                        Divider
+                    Row gap=3 pad_y=3 align=center width="fill"
+                        Icon (p.state == "ready" ? "circle_check" : "circle_minus") size=18 tone=(p.state == "ready" ? "success" : "mut")
+                        Column gap=0.25 fill=true
+                            Text p.name size=15 weight=medium
+                            Text p.line size=13 tone=mut
+                        Text (p.state == "ready" ? "Ready" : p.state == "missing" ? "Missing" : p.state == "stopped" ? "Stopped" : "Too old") size=13 tone=mut
+        if now.?why.orValue("") != ""
+            Disclosure "What it said"
+                Text now.why size=12.5 mono=true tone=mut
+        if now.?button.orValue("") != ""
+            Button now.button size=lg tone=primary fill=true full=true disabled=repair.running
+                on click: repair()
+"##

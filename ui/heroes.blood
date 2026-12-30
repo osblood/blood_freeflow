@@ -1,0 +1,193 @@
+/// The Heroes of a person: those on the ledger, and those added on this computer. And what is in each: its spaces.
+namespace freeflow_ui
+
+/// A Hero as the router of this computer knows it.
+@derive(Eq)
+pub struct Remote { pub key: str = "", pub name: str = "", pub label: str = "", pub line: str = "", pub reachable: bool = false, pub admin: bool = false }
+
+@derive(std.Json)
+priv struct RemoteRow { name: str = "", pubkey: str = "", label: Option<str> = .None, description: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Granted { role: Option<str> = .None }
+
+@derive(std.Json)
+priv struct StateRow { reachable: Option<bool> = .None, granted: Option<Granted> = .None }
+
+@derive(std.Json)
+priv struct ViewRow { remote: RemoteRow, state: Option<StateRow> = .None }
+
+@derive(std.Json)
+priv struct InfoRow { pubkey: str = "" }
+
+/// A Hero in the list of a person. `place`: here, ledger, both.
+@derive(std.Json, Eq)
+pub struct HeroRow { pub key: str = "", pub title: str = "", pub line: str = "", pub place: str = "", pub main: bool = false, pub own: bool = false }
+
+@derive(std.Json, Eq)
+pub struct HeroList { pub heroes: Vec<HeroRow> = [], pub ledger: str = "" }
+
+/// What a Hero has. `state`: ready, none, away, refused, old, failed.
+@derive(std.Json)
+pub struct HeroSpaces { pub state: str = "ready", pub line: str = "", pub admin: bool = false, pub own: bool = false, pub spaces: Vec<std.json.Value> = [] }
+
+/// A Hero that could be added.
+@derive(std.Json, Eq)
+pub struct Known { pub key: str = "", pub title: str = "", pub line: str = "", pub reachable: bool = false, pub own: bool = false }
+
+@derive(std.Json, Eq)
+pub struct KnownList { pub total: u64 = 0, pub found: u64 = 0, pub heroes: Vec<Known> = [] }
+
+/// What came of adding or removing one: which, and why the ledger does not have it (or still has it).
+@derive(std.Json, Eq)
+pub struct Changed { pub key: str = "", pub title: str = "", pub ledger: str = "" }
+
+pub const FREEFLOW: str = "blood_freeflow"
+
+pub fn remotes() -> std.Result<Vec<Remote>, Fault> needs { Router } {
+    let text = match router("remoting", "remote_view_list", "{}") { .Ok(x) => x, .Err(f) => return .Err(f) }
+    let rows = std.json.decode<Vec<ViewRow>>(text) catch { std.json.Bad { .. } => return .Err(Fault { kind: .Other, text: "The Heroes of this computer cannot be read" }) }
+    let out: Vec<Remote> = []
+    for r in rows {
+        // One without a name asked for access here, and is no Hero to go to.
+        if r.remote.name == "" || !is_key(r.remote.pubkey) { continue }
+        let (up, admin) = match r.state { .Some(s) => (s.reachable ?? false, match s.granted { .Some(g) => (g.role ?? "") == "admin", .None => false }), .None => (false, false) }
+        out.push(Remote { key: r.remote.pubkey.clone(), name: r.remote.name.clone(), label: (r.remote.label ?? "").trim().clone(), line: (r.remote.description ?? "").trim().clone(), reachable: up, admin })
+    }
+    .Ok(out)
+}
+
+/// The key of the Hero on this computer.
+pub fn own_key() -> str needs { Router } {
+    match router("remoting", "info_get", "{}") { .Ok(x) => (std.json.decode<InfoRow>(x) catch { std.json.Bad { .. } => InfoRow {} }).pubkey.clone(), .Err(_) => "" }
+}
+
+priv fn name_of(key: str, remotes: Vec<Remote>) -> str { for r in remotes { if r.key == key { return r.name.clone() } }; "" }
+
+/// What a person calls it.
+pub fn title_of(key: str, kept: str, remotes: Vec<Remote>, own: str) -> str {
+    if kept != "" { return kept.clone() }
+    if key == own { return "This computer" }
+    for r in remotes { if r.key == key { return if r.label != "" { r.label.clone() } else { r.name.clone() } } }
+    "Hero ${key[0..std.num.min(8, key.len())]}"
+}
+
+/// The list: the main one first, then as they were added, then those that only the ledger has.
+pub fn hero_list(mine: KeptPerson, book: Vec<str>, main: str, remotes: Vec<Remote>, own: str) -> Vec<HeroRow> {
+    let out: Vec<HeroRow> = []
+    for h in mine.heroes { out.push(HeroRow { key: h.key.clone(), title: title_of(h.key, h.title, remotes, own), line: if h.key == own { "On this computer" } else { "" }, place: if book.contains(h.key) { "both" } else { "here" }, main: h.key == main, own: h.key == own }) }
+    for k in book {
+        if mine.off.contains(k) || out.any({ r => r.key == k }) { continue }
+        out.push(HeroRow { key: k.clone(), title: title_of(k, "", remotes, own), line: if k == own { "On this computer" } else { "" }, place: "ledger", main: k == main, own: k == own })
+    }
+    // Its name says it already.
+    for i in 0..out.len() { if out[i].line == out[i].title || out[i].title == "This computer" { out[i].line = "" } }
+    let first = [r.clone() for r in out if r.main]
+    for r in out { if !r.main { first.push(r.clone()) } }
+    first
+}
+
+/// `local` for the Hero of this computer: its router does not call itself by its key.
+pub fn node_of(key: str, own: str) -> str { if key == own || key == "" { "local" } else { key.clone() } }
+
+/// Asks Freeflow on a Hero. One that this router does not know yet is made known, and one that does not know the person is told who
+/// asks: each once.
+pub fn at_hero(key: str, own: str, domain: str, method: str, params: str) -> std.Result<str, Fault> needs { Router } {
+    let node = node_of(key, own)
+    let first = Router.ask(node, FREEFLOW, domain, method, params)
+    let kind = match first { .Ok(_) => return first, .Err(f) => f.kind }
+    if node == "local" { return first }
+    if kind == .Unknown {
+        let taken = match remotes() { .Ok(all) => [r.name.clone() for r in all], .Err(_) => [] }
+        if router("remoting", "remote_router_set", "{\"data\":{\"pubkey\":${j(key)},\"name\":${j(free_name("", key, taken))},\"description\":\"\",\"ui_source_local\":false}}") is .Err(e) { return .Err(e) }
+        return Router.ask(node, FREEFLOW, domain, method, params)
+    }
+    if kind == .Refused {
+        if router("users", "user_connect_to", "{\"router_key\":${j(key)}}") is .Err(_) { return first }
+        return Router.ask(node, FREEFLOW, domain, method, params)
+    }
+    first
+}
+
+pub fn spaces_at(key: str, own: str, remotes: Vec<Remote>) -> HeroSpaces needs { Router } {
+    let admin = key == own || remotes.any { r => r.key == key && r.admin }
+    let out = HeroSpaces { admin, own: key == own }
+    match at_hero(key, own, "space", "space_mine", "{}") {
+        .Ok(text) => out.spaces = std.json.decode<Vec<std.json.Value>>(text) catch { std.json.Bad { .. } => { out.state = "failed"; out.line = "This Hero gave an answer that cannot be read"; [] } }
+        .Err(f) => {
+            let (state, line) = match f.kind {
+                .NoService => ("none", "Freeflow is not on this Hero yet")
+                .TooOld => ("old", "Freeflow on this Hero is too old for this window")
+                .NoAnswer | .Unknown => ("away", "No answer")
+                .NoRouter => ("away", "Hero on this computer does not answer")
+                .Refused => ("refused", "You have no access to this Hero")
+                .Other => ("failed", f.text)
+            }
+            out.state = state
+            out.line = line
+        }
+    }
+    out
+}
+
+/// A description that begins with the name says it twice.
+priv fn without_start(line: str, title: str) -> str {
+    let start = "$title:"
+    if line.starts_with(start) { line[start.len()..line.len()].trim().clone() } else { line.clone() }
+}
+
+/// The Heroes that this router knows and that are not in the list yet, by what is looked for. That of this computer is the first.
+pub fn known_heroes(find: str, listed: Vec<str>, remotes: Vec<Remote>, own: str, most: u64) -> KnownList {
+    let out = KnownList {}
+    let q = find.trim().lower()
+    let all: Vec<Known> = []
+    if own != "" && !listed.contains(own) { all.push(Known { key: own.clone(), title: "This computer", line: "The Hero that runs here", reachable: true, own: true }) }
+    for r in remotes { if !listed.contains(r.key) && r.key != own { let title = if r.label != "" { r.label.clone() } else { r.name.clone() }; all.push(Known { key: r.key.clone(), title: title.clone(), line: if r.line == title { "" } else { without_start(r.line, title) }, reachable: r.reachable }) } }
+    out.total = all.len()
+    let hits = [k.clone() for k in all if q == "" || "${k.title} ${k.line} ${k.key} ${name_of(k.key, remotes)}".lower().contains(q)]
+    out.found = hits.len()
+    // Those that answer come first; the order of the names stays.
+    for up in [true, false] { for k in hits { if k.reachable == up && out.heroes.len() < most { out.heroes.push(k.clone()) } } }
+    out
+}
+
+/// Makes a Hero reachable from this computer, by what was pasted or chosen. Its key and title come back.
+pub fn reach_hero(link: HeroLink, title: str, remotes: Vec<Remote>, own: str) -> std.Result<KeptHero, str> needs { Router } {
+    let name = if title.trim() != "" { title.trim().clone() } else if link.title != "" { link.title.clone() } else { "" }
+    let done = KeptHero { key: link.key.clone(), title: name.clone() }
+    if link.key == own { return .Ok(done) }
+    let there = remotes.any { r => r.key == link.key }
+    let taken = [r.name.clone() for r in remotes]
+    let call_it = free_name(if link.name != "" { link.name } else { name }, link.key, taken)
+    if link.secret != "" {
+        if router("remoting", "pairing_connect", "{\"req\":{\"pubkey\":${j(link.key)},\"name\":${j(call_it)},\"secret\":${j(link.secret)}}}") is .Err(f) {
+            let low = f.text.lower()
+            if low.contains("refused") || low.contains("secret") { return .Err(if is_pairing_code(link.secret) { "This Hero does not take the secret: it was used already, or it is too old. Ask for a new link" } else { "The secret is not right: part of it is missing, or there is something extra in it" }) }
+            return .Err(if f.kind == .NoAnswer { "This Hero does not answer" } else { f.text })
+        }
+        return .Ok(done)
+    }
+    if !there { if router("remoting", "remote_router_set", "{\"data\":{\"pubkey\":${j(link.key)},\"name\":${j(call_it)},\"description\":\"\",\"ui_source_local\":false}}") is .Err(f) { return .Err(f.text) } }
+    .Ok(done)
+}
+
+/// 26 letters and figures and one to check them: a secret as a Hero makes it.
+pub fn is_pairing_code(s: str) -> bool {
+    let n: u64 = 0
+    for c in s.upper().chars() { if c == '-' || c == ' ' { continue }; if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || c == '*' || c == '~' || c == '$' || c == '=') { return false }; n += 1 }
+    n == 27
+}
+
+/// The parameters of a call without `hero`, which says where it goes: `(hero, the rest)`.
+pub fn without_hero(params: str) -> Option<(str, str)> {
+    let doc = std.json.Doc.parse(params) catch { std.json.Bad { .. } => return .None }
+    let hero = ""
+    let rest = ""
+    let fields = doc.root().fields()
+    while fields.next(doc.root()) is .Some(f) {
+        if f.key_eq("hero") { hero = f.value.as_str() ?? ""; continue }
+        if rest != "" { rest.push(",") }
+        rest.push("${j(f.key_str())}:${f.value.encode()}")
+    }
+    if hero == "" { .None } else { .Some((hero, "{$rest}")) }
+}

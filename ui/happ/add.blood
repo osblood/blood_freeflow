@@ -1,0 +1,87 @@
+namespace freeflow_ui
+
+/// Adding a Hero: by what somebody sent, or one that this computer knows already.
+pub const ADD: str = r##"
+view add "Add a Hero"
+import "widgets/parts"
+
+state text: string = ""
+state name: string = ""
+state find: string = ""
+state fault: string = ""
+query known = here.heroes.known(find=find)
+
+action add(text: string, title: string) = call here.heroes.add(text=text, title=title)
+    on ok
+        set text = ""
+        if result.ledger != "": toast warning (result.title + " is in your list on this computer. It is not on the ledger yet: " + result.ledger)
+        if result.ledger == "": toast success (result.title + " is in your list")
+        go back
+    on err: set fault = err.message
+
+let all = known.?value.?heroes.orValue([])
+
+Sheet width=560 back="Your Heroes"
+    on back: go back
+    Title "Add a Hero"
+    Column gap=4 width="fill"
+        Field "A link, or a key" hint="As the owner of the Hero sent it to you"
+            TextInput value<=>text placeholder="Paste it here" label="A link, or a key" focus=true width="fill"
+                on enter: if text.trim() != "": add(text=text, title=name)
+        if text.trim() != ""
+            Field "What you call it"
+                TextInput value<=>name placeholder="Its own name, when you leave this empty" label="What you call it" width="fill"
+        Fault fault
+        if text.trim() != ""
+            Button "Add" tone=primary size=lg fill=true full=true busy=add.running disabled=add.running
+                on click
+                    set fault = ""
+                    add(text=text, title=name)
+    if known.?value.?total.orValue(0) > 0
+        Column gap=3 width="fill"
+            Text "On this computer already" size=18 weight=bold
+            if known.value.total > 8
+                TextInput value<=>find placeholder=("Find one of " + string(known.value.total)) label="Find a Hero" width="fill"
+            Column width="fill" surface=card pad_x=2 pad_y=2 gap=0
+                for k in all key k.key max 40
+                    Row gap=3 pad_x=3.5 pad_y=2.5 radius=14 hover_bg="hover" align=center width="fill" label=("Add " + k.title)
+                        on click
+                            set fault = ""
+                            add(text=k.key, title=(k.own ? "" : k.title))
+                        Icon (k.own ? "laptop" : "server") size=17 tone=(k.reachable ? "accent" : "faint")
+                        Column gap=0.25 fill=true
+                            Text k.title size=15 weight=medium nowrap=true
+                            if k.line != "" && k.line != k.title
+                                Text k.line size=12.5 tone=mut nowrap=true
+                        if !k.reachable
+                            Text "Not reached lately" size=12.5 tone=faint
+                        Icon "plus" size=16 tone=mut
+                empty
+                    Column pad_y=3 width="fill"
+                        EmptyState "Nothing by that name" icon="search"
+            if known.value.found > size(all)
+                Text (string(known.value.found - size(all)) + " more: type a part of the name") size=13 tone=mut
+"##
+
+pub const OPEN: str = r##"
+view open "Open a link"
+import "widgets/parts"
+
+state text: string = ""
+state fault: string = ""
+action open(text: string) = call here.links.open(text=text)
+    on ok: go session(hero=result.hero, title=result.title, space=result.space, name=result.name, sid=result.session)
+    on err: set fault = err.message
+
+Sheet width=520 back="Your Heroes"
+    on back: go back
+    Title "Open a link" sub="It begins with freeflow: and leads to a view, or to a step in a session."
+    Column gap=4 width="fill"
+        TextInput value<=>text placeholder="Paste it here" label="The link" focus=true width="fill"
+            on enter: if text.trim() != "": open(text=text)
+        Fault fault
+        Button "Open" tone=primary size=lg fill=true full=true busy=open.running disabled=(text.trim() == "" || open.running)
+            on click
+                set fault = ""
+                open(text=text)
+"##

@@ -1,0 +1,44 @@
+namespace freeflow_ui
+
+priv const K: str = "0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d"
+
+test "a link to a view comes back as it was" {
+    let l = Link { hero: K.clone(), name: "Büro & co", space: "0001", view: "{\"id\":\"top\",\"is\":\"blood_freeflow/free\",\"state\":\"é?&=\"}" }
+    assert read_link(l.text()) is .Ok(got) && got == l
+    // In a mail: in brackets, over two lines.
+    let t = l.text()
+    assert read_link("Look: <${t[0..90]}\r\n${t[90..t.len()]}> bye") is .Ok(again) && again == l
+}
+
+test "a link to a step of a session" {
+    let l = Link { hero: K.clone(), space: "0001", session: "00a2", step: "s7" }
+    assert l.text() == "freeflow://$K/0001/00a2?step=s7"
+    assert read_link(l.text()) is .Ok(got) && got == l
+}
+
+test "a link that is wrong is refused" {
+    assert read_link("https://example.com") is .Err(_)
+    assert read_link("freeflow://$K") is .Err(_)
+    assert read_link("freeflow://short/0001") is .Err(_)
+    assert read_link("freeflow://$K/../x") is .Err(_)
+    assert read_link("freeflow://$K/0001?view=!!!") is .Err(_)
+    // Something else than a view.
+    assert read_link("freeflow://$K/0001?view=${std.enc.base64_str(std.bytes.of_str("[1]"), .UrlNoPad)}") is .Err(_)
+}
+
+test "a Hero is read from a link and from a key" {
+    assert read_hero("hero-pair:v1:$K:ABC-DEF?name=my_hero&title=My%20Hero") is .Ok(a) && a == HeroLink { key: K.clone(), secret: "ABC-DEF", name: "my_hero", title: "My Hero" }
+    assert read_hero("Pair with: \"hero://pair/v1/$K/AB%43?name=x\" now") is .Ok(b) && b == HeroLink { key: K.clone(), secret: "ABC", name: "x" }
+    assert read_hero("hero-pair:v1:$K") is .Ok(c) && c == HeroLink { key: K.clone() }
+    assert read_hero("  ${K.upper()}\n") is .Ok(d) && d == HeroLink { key: K.clone() }
+    assert read_hero("hero-pair:v1:1234") is .Err(_)
+    assert read_hero("hello") is .Err(_)
+    // A user key is no Hero.
+    assert read_hero("4e5f60714e5f60714e5f60714e5f60714e5f6071") is .Err(_)
+}
+
+test "a Hero gets a name that is free" {
+    assert free_name("My Hero!", K, []) == "my_hero"
+    assert free_name("My Hero", K, ["my_hero", "my_hero_2"]) == "my_hero_3"
+    assert free_name("", K, []) == "hero_0a1b2c3d" && free_name("local", K, []) == "hero_0a1b2c3d" && free_name("..", K, []) == "hero_0a1b2c3d"
+}

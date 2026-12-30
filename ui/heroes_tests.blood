@@ -1,0 +1,121 @@
+namespace freeflow_ui
+
+priv const A: str = "0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d"
+priv const B: str = "1b2c3d4e1b2c3d4e1b2c3d4e1b2c3d4e1b2c3d4e1b2c3d4e1b2c3d4e1b2c3d4e"
+priv const C: str = "2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f"
+priv const OWN: str = "3d4e5f603d4e5f603d4e5f603d4e5f603d4e5f603d4e5f603d4e5f603d4e5f60"
+priv const ME: Person = Person { id: "AB", key: "4e5f60714e5f60714e5f60714e5f60714e5f6071", name: "Ann" }
+
+/// A router with a ledger behind it. `mood`: what the Hero or the ledger does.
+priv layer Router.World(log: std.sync.Mutex<Vec<str>>, mood: str): Router {
+    fn ask(hero: str, service: str, domain: str, method: str, params: str) -> std.Result<str, Fault> {
+        let n = log.with { mut l => l.push("$method@${hero[0..std.num.min(5, hero.len())]}"); l.len() }
+        let no = std.json.encode(params).len()
+        match method {
+            "secret_get_by_key" => .Ok("{\"sid\":\"1\",\"value\":\"$C\"}")
+            "remote_view_list" => .Ok("[{\"remote\":{\"name\":\"\",\"pubkey\":\"$C\"}},{\"remote\":{\"name\":\"office\",\"label\":\"The Office\",\"pubkey\":\"$A\",\"extra\":1},\"state\":{\"reachable\":true,\"granted\":{\"role\":\"admin\",\"rules\":[]}}},{\"remote\":{\"name\":\"attic\",\"pubkey\":\"$B\",\"description\":\"old box\"},\"state\":{\"reachable\":null}}]")
+            "identity_person" => if mood == "no ledger" { .Err(Fault { kind: .NoAnswer, text: "504" }) } else { .Ok("{\"user_key\":\"x\",\"checked\":true,\"heroes\":[{\"router_key\":\"$A\",\"signature\":\"s\"}],\"main_hero\":\"$A\",\"wallets\":${if mood == "no wallet" { "[]" } else { "[{\"account_id\":\"a\"}]" }}}") }
+            "working_list" => .Ok("[{\"subkey_fingerprint\":\"FF\",\"purpose\":\"sign\",\"status\":\"active\",\"expires_at\":\"\"}]")
+            "identity_statement" => .Ok(std.json.encode(if mood == "bad text" { "I give all I have" } else { "hero-ledger-hero v1\nuser_key=${ME.key}\nrouter_key=$B\ncontract=hero_ledger.near\n" }))
+            "sign_request" => .Ok("{\"signature_armored\":\"SIG\"}")
+            "space_mine" => match mood {
+                "stranger" => if n < 3 { .Err(Fault { kind: .Refused, text: "no" }) } else { .Ok("[{\"sid\":\"1\",\"name\":\"Home\"}]") }
+                "unknown" => if n < 3 { .Err(Fault { kind: .Unknown, text: "no" }) } else { .Ok("[]") }
+                "closed" => .Err(Fault { kind: .Refused, text: "no" })
+                "bare" => .Err(Fault { kind: .NoService, text: "no" })
+                "away" => .Err(Fault { kind: .NoAnswer, text: "no" })
+                _ => .Ok("[{\"sid\":\"1\",\"name\":\"Home\"}]")
+            }
+            "pairing_connect" => if mood == "used" { .Err(Fault { kind: .Other, text: "pairing refused" }) } else { .Ok("{}") }
+            _ => if no == 0 { .Err(Fault { kind: .Other, text: "?" }) } else { .Ok("true") }
+        }
+    }
+}
+
+priv fn known(log: view std.sync.Mutex<Vec<str>>) -> Vec<Remote> { provide { Router.World(log, "") } { match remotes() { .Ok(r) => r, .Err(_) => [] } } }
+priv fn spaces(log: view std.sync.Mutex<Vec<str>>, mood: str, key: str) -> HeroSpaces { provide { Router.World(log, mood) } { spaces_at(key, OWN, []) } }
+priv fn written(log: view std.sync.Mutex<Vec<str>>, mood: str, key: str) -> str { provide { Router.World(log, mood) } { write_hero(ME, key, [Remote { key: C, name: "ledger" }], 0) } }
+priv fn reached(log: view std.sync.Mutex<Vec<str>>, mood: str, text: str) -> std.Result<KeptHero, str> { let l = match read_hero(text) { .Ok(x) => x, .Err(_) => HeroLink {} }; provide { Router.World(log, mood) } { reach_hero(l, "", [Remote { key: A, name: "office" }], OWN) } }
+
+test "the Heroes of the router are read" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    let r = known(log)
+    assert r == [Remote { key: A, name: "office", label: "The Office", reachable: true, admin: true }, Remote { key: B, name: "attic", line: "old box" }]
+    let all = known_heroes("", [], r, OWN, 10)
+    assert all.total == 3 && all.heroes[0].own && all.heroes[1].title == "The Office" && all.heroes[2].title == "attic"
+    // By its name too, that is not on the screen.
+    assert known_heroes("office", [], r, OWN, 10).heroes.len() == 1 && known_heroes("OLD", [], r, OWN, 10).heroes[0].key == B
+    let less = known_heroes("", [A], r, OWN, 1)
+    assert less.total == 2 && less.found == 2 && less.heroes.len() == 1
+    let _ = std.sync.Mutex.into_inner(move log)
+}
+
+test "the list has the Heroes of the ledger and of this computer, the main one first" {
+    let r: Vec<Remote> = [Remote { key: A, name: "office", label: "The Office" }]
+    let mine = KeptPerson { key: "p", heroes: [KeptHero { key: OWN }, KeptHero { key: B, title: "Attic" }], off: [C] }
+    let l = hero_list(mine, [A, B, C], A, r, OWN)
+    assert [h.title.clone() for h in l] == ["The Office", "This computer", "Attic"]
+    assert [h.place.clone() for h in l] == ["ledger", "here", "both"] && l[0].main && l[1].own
+    assert hero_list(KeptPerson {}, [], "", r, OWN).len() == 0
+}
+
+test "what is kept" {
+    let k = Kept {}
+    k.add("p", KeptHero { key: A, title: "x" })
+    k.add("p", KeptHero { key: A })
+    k.add("q", KeptHero { key: B })
+    assert k.of("p").heroes == [KeptHero { key: A, title: "x" }] && k.of("q").heroes.len() == 1 && k.of("r").heroes.len() == 0
+    k.remove("p", A, true)
+    assert k.of("p").heroes.len() == 0 && k.of("p").off == [A]
+    k.add("p", KeptHero { key: A })
+    assert k.of("p").off.len() == 0
+    assert std.json.decode<Kept>(std.json.encode(k))? == k
+}
+
+test "a Hero shows its spaces, or one plain line" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    let good = spaces(log, "", A)
+    assert good.state == "ready" && good.spaces.len() == 1
+    assert spaces(log, "bare", A).line == "Freeflow is not on this Hero yet" && spaces(log, "away", A).line == "No answer" && spaces(log, "closed", A).line == "You have no access to this Hero"
+    let _ = std.sync.Mutex.into_inner(move log)
+    // Who is not known there yet says who they are, once. Never to the Hero on this computer.
+    let log2 = std.sync.Mutex.new<Vec<str>>([])
+    assert spaces(log2, "stranger", A).state == "ready"
+    assert std.sync.Mutex.into_inner(move log2) == ["space_mine@0a1b2", "user_connect_to@local", "space_mine@0a1b2"]
+    let log3 = std.sync.Mutex.new<Vec<str>>([])
+    assert spaces(log3, "closed", OWN).state == "refused"
+    assert std.sync.Mutex.into_inner(move log3) == ["space_mine@local"]
+    // One that only the ledger knows is made known to the router.
+    let log4 = std.sync.Mutex.new<Vec<str>>([])
+    assert spaces(log4, "unknown", A).state == "ready"
+    assert std.sync.Mutex.into_inner(move log4)[2] == "remote_router_set@local"
+}
+
+test "an entry on the ledger is signed only when it says what it should" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    assert written(log, "", A) == ""
+    assert written(log, "no wallet", B) == "You have no wallet on the ledger yet, and an entry is written by one"
+    assert written(log, "no ledger", B) == "The ledger does not answer"
+    assert written(log, "bad text", B) == "The ledger asked to sign something else, so nothing was signed"
+    let before = std.sync.Mutex.into_inner(move log)
+    assert !before.contains("sign_request@local") && !before.contains("identity_hero_add@2c3d4")
+    let log2 = std.sync.Mutex.new<Vec<str>>([])
+    assert written(log2, "", B) == ""
+    assert std.sync.Mutex.into_inner(move log2) == ["secret_get_by_key@local", "identity_person@2c3d4", "working_list@local", "identity_statement@2c3d4", "sign_request@local", "user_connect_to@local", "identity_hero_add@2c3d4"]
+    assert !is_hero_statement("hero-ledger-hero v1\nuser_key=u\nrouter_key=k\ncontract=c\nmore=1\n", "u", "k") && is_hero_statement("hero-ledger-hero v1\nuser_key=u\nrouter_key=k\ncontract=c.near\n", "u", "k")
+}
+
+test "a Hero is added by a link, a key, or as the router knows it" {
+    let log = std.sync.Mutex.new<Vec<str>>([])
+    assert reached(log, "", OWN) is .Ok(KeptHero { .. }) && reached(log, "", A) is .Ok(KeptHero { .. })
+    assert reached(log, "", "hero-pair:v1:$B:SECRET?title=Attic") is .Ok(h) && h == KeptHero { key: B, title: "Attic" }
+    assert reached(log, "used", "hero-pair:v1:$B:SECRET") is .Err("The secret is not right: part of it is missing, or there is something extra in it")
+    assert reached(log, "used", "hero-pair:v1:$B:0123456789ABCDEFGHJKMNPQRSX") is .Err("This Hero does not take the secret: it was used already, or it is too old. Ask for a new link")
+    assert std.sync.Mutex.into_inner(move log) == ["pairing_connect@local", "pairing_connect@local", "pairing_connect@local"]
+}
+
+test "where a call goes stands beside it" {
+    assert without_hero("{\"hero\":\"$A\",\"req\":{\"name\":\"é\",\"n\":[1]}}") is .Some((hero, rest)) && hero == A && rest == "{\"req\":{\"name\":\"é\",\"n\":[1]}}"
+    assert without_hero("{\"sid\":\"1\"}") is .None && without_hero("[]") is .None
+    assert without_hero("{\"hero\":\"x\"}") is .Some((_, none)) && none == "{}"
+}

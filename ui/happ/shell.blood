@@ -1,0 +1,17 @@
+namespace freeflow_ui
+
+/// The screens of the window: one happ, in the program.
+pub fn shell() -> happ.Folder {
+    happ.open_texts([
+        happ.Text { path: "happ.otoml", text: "name = \"freeflow\"\ntitle = \"Freeflow\"\nicon = \"sparkles\"\nentry = \"views/main.hview\"\n" }
+        happ.Text { path: "widgets/parts.hview", text: PARTS.clone() }
+        happ.Text { path: "widgets/start.hview", text: START.clone() }
+        happ.Text { path: "widgets/person.hview", text: PERSON.clone() }
+        happ.Text { path: "views/main.hview", text: HOME.clone() }
+        happ.Text { path: "views/add.hview", text: ADD.clone() }
+        happ.Text { path: "views/open.hview", text: OPEN.clone() }
+        happ.Text { path: "views/space.hview", text: SPACE.clone() }
+        happ.Text { path: "views/earlier.hview", text: EARLIER.clone() }
+        happ.Text { path: "views/session.hview", text: SESSION.replace("BESIDE", if std.os.target() is .MacOs { "72" } else { "0" }) }
+    ])
+}

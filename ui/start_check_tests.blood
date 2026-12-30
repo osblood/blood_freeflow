@@ -1,0 +1,46 @@
+namespace freeflow_ui
+
+priv const ALL: Found = Found { proc_there: true, proc_answers: true, router_there: true, router_answers: true, router_knows: true }
+
+test "nothing is said when all is well" {
+    assert need_of(ALL) == .Nothing && say(ALL, Repair {}) == Say {}
+    // The router was started from somewhere else.
+    assert need_of(Found { router_there: false, ..ALL }) == .Nothing
+}
+
+test "what is stopped is started, without a question" {
+    for f in [Found { router_answers: false, router_knows: false, ..ALL }, Found { proc_answers: false, ..ALL }, Found { proc_there: true, router_there: true }] {
+        assert need_of(f) == .Start && say(f, Repair {}).button == "" && say(f, Repair {}).what == "busy"
+    }
+    let s = say(Found { proc_there: true, router_there: true }, Repair { why: "no room" })
+    assert s.what == "failed" && s.title == "Hero does not start on this computer" && s.button == "Try again" && s.why == "no room"
+}
+
+test "what is missing is said, and installed after a press" {
+    let none = say(Found {}, Repair {})
+    assert none.what == "install" && none.title == "Two things are missing" && none.button == "Install" && [p.state.clone() for p in none.parts] == ["missing", "missing"]
+    let one = say(Found { proc_there: true, proc_answers: true }, Repair {})
+    assert one.title == "One thing is missing" && [p.state.clone() for p in one.parts] == ["missing", "ready"]
+    let on = say(Found {}, Repair { busy: true, need: .Install, step: "Fetching" })
+    assert on.what == "busy" && on.title == "Installing" && on.line == "Fetching" && on.button == ""
+}
+
+test "a router that is too old is updated after a press" {
+    let s = say(Found { router_knows: false, ..ALL }, Repair {})
+    assert need_of(Found { router_knows: false, ..ALL }) == .Update && s.what == "update" && s.button == "Update" && s.parts[0].state == "too old"
+}
+
+test "what comes from the build farm is checked" {
+    assert platforms("Darwin", "arm64") == ["macos-arm64"] && platforms("Linux", "x86_64")[0] == "linux-musl-x86_64" && platforms("Plan9", "x86_64").len() == 0
+    assert header_of("HTTP/1.1 302 Found\r\nX-Hero-Sha256: old\r\n\r\nHTTP/2 200\r\nx-hero-sha256: ab12\r\n\r\n", "x-hero-sha256") == "ab12"
+    // `hello`, packed with zstd.
+    let packed = std.enc.hex_decode_vec("28b52ffd045829000068656c6c6fa36d9f88") ?? []
+    let sum = std.enc.hex_32(std.crypto.sha256(packed.view_of()))
+    assert unpacked(packed.view_of(), "") is .Err(_) && unpacked(packed.view_of(), "00") is .Err(_)
+    assert unpacked(packed.view_of(), sum.upper()) is .Ok(got) && std.text.from_utf8_lossy(got.view_of()) == "hello"
+    assert unpacked(std.bytes.of_str("no zstd"), std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("no zstd")))) is .Err(_)
+}
+
+test "the last words of a program" {
+    assert last_words("a\n\u{1b}[31mb\u{1b}[0m\n\n c \nd\ne\n") == "b\nc\nd\ne" && last_words("") == ""
+}

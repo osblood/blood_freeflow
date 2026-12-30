@@ -1,0 +1,162 @@
+/// Pictures of every screen without a window, a Hero or a router: `hfreeflow_ui --scene home --theme dark --size 1024x700 --snap a.png`.
+/// All that is answered here is made up.
+namespace freeflow_ui
+
+pub const SCENES: [str; 33] = [
+    "home", "home_empty", "home_ledger", "remove_question", "delete_question",
+    "start_busy", "start_install", "start_update", "start_failed",
+    "welcome", "new", "new_filled", "new_words", "bring", "words", "file", "file_none", "choose", "password", "password_wrong",
+    "add", "add_link", "open", "open_wrong", "space_new", "space_edit", "space_looks", "earlier", "earlier_none", "session", "session_away", "adding", "adding_none",
+]
+
+pub fn wants_capture(args: [str]) -> bool { for a in args { if a == "--scene" || a == "--list-scenes" || a == "--snap" { return true } }; false }
+
+/// Thursday, half past two.
+priv const PICTURE_TIME: i64 = 1798727400000
+
+pub struct Shown { pub app: happ_draw.App }
+
+impl ui.App<happ_draw.Msg> for Shown {
+    fn draw(s: Shown, mut v: ui.View<happ_draw.Msg>) { happ_draw.draw(s.app, mut v) }
+    fn on(mut s: Shown, msg: happ_draw.Msg, mut cmds: ui.Cmds<happ_draw.Msg>) { s.app.on(msg.clone(), mut cmds); settle(mut s.app, "home") }
+}
+
+pub fn scene(o: hero.capture.Options) -> Shown {
+    let a = happ_draw.App.new_themed(shell(), page_of(o.scene), PICTURE_TIME, o.dark, look(o.dark))
+    let size = o.size ?? hero.capture.Size { width: 1240, height: 820 }
+    std.sync.Atomic.store(a.width, size.width.to_u32(), .Relaxed)
+    std.sync.Atomic.store(a.height, size.height.to_u32(), .Relaxed)
+    if page_of(o.scene).starts_with("session") { a.inset = ui.Insets {} }
+    a.renew()
+    settle(mut a, o.scene)
+    for (kind, what, text) in steps_of(o.scene) { if kind == "press" { press(mut a, what) } else { write(mut a, what, text) }; settle(mut a, o.scene) }
+    Shown { app: move a }
+}
+
+priv const OF: str = "hero=a&title=The%20Office&space=1&name=House%20by%20the%20lake&sid=s1"
+
+priv fn page_of(s: str) -> str {
+    match s {
+        "add" | "add_link" => "add", "open" | "open_wrong" => "open"
+        "space_new" => "space?hero=a&title=The%20Office"
+        "space_edit" | "space_looks" => "space?hero=a&title=The%20Office&sid=1&name=House%20by%20the%20lake&description=The%20repairs%2C%20who%20does%20them%20and%20what%20they%20cost&services=%5B%22hero_planner%22%2C%22hero_books%22%5D&icon=house&color=%23d9774a"
+        "earlier" | "earlier_none" => "earlier?$OF"
+        "session" | "session_away" | "adding" | "adding_none" => "session?$OF"
+        _ => "main"
+    }
+}
+
+/// What is pressed and typed before the picture is taken: `(press or write, the label, the text)`.
+priv fn steps_of(s: str) -> Vec<(str, str, str)> {
+    let words = ("press", "I have a key", "")
+    match s {
+        "new" => [("press", "I am new here", "")]
+        "new_filled" => [("press", "I am new here", ""), ("write", "Your name", "Ann de Wit"), ("write", "Password", "short"), ("write", "Password again", "other")]
+        "new_words" => [("press", "I am new here", ""), ("write", "Your name", "Ann de Wit"), ("write", "Password", "made up, for a picture"), ("write", "Password again", "made up, for a picture"), ("press", "Make my key", "")]
+        "bring" => [words]
+        "words" => [words, ("press", "I have my 12 words", "")]
+        "file" => [words, ("press", "I have a key file", ""), ("press", "ann.key", "")]
+        "file_none" => [words, ("press", "I have a key file", "")]
+        "password_wrong" => [("write", "Password", "made up"), ("press", "Sign in", "")]
+        "remove_question" => [("press", "More about The Office", ""), ("press", "Remove from the list", "")]
+        "delete_question" => [("press", "More about House by the lake", ""), ("press", "Delete", "")]
+        "add_link" => [("write", "A link, or a key", "hero-pair:v1:0a1b"), ("press", "Add", "")]
+        "open_wrong" => [("write", "The link", "freeflow://nothing"), ("press", "Open", "")]
+        "space_looks" => [("press", "Icon and color", "")]
+        "adding" | "adding_none" => [("press", "Add", "")]
+        _ => []
+    }
+}
+
+/// Lets the screens ask until they have no question left.
+priv fn settle(mut a: happ_draw.App, s: str) {
+    for _ in 0..20 {
+        let _ = a.tick(PICTURE_TIME)
+        let asked = false
+        for w in move std.mem.take(mut a.rt.want) {
+            match w {
+                .Call { id, domain, method, params, .. } => { asked = true; a.reply(id, wrap(made_up(s, domain, method, params))) }
+                .Follow { id, .. } => {
+                    asked = true
+                    a.stream_open(id)
+                    a.show("session", happ.Picture.new())
+                    a.heard(id, "moved", "{\"now\":\"3\",\"back\":true,\"forward\":false,\"differs\":true}")
+                    if s == "session_away" { a.heard(id, "away", "{\"line\":\"The Office does not answer. This goes on by itself when it does.\"}") }
+                }
+                _ => {}
+            }
+        }
+        if !asked { break }
+    }
+    a.renew()
+}
+
+/// The node with these words, and the one around it that does something.
+fn press(mut a: happ_draw.App, label: str) {
+    // What came last lies on top.
+    let i = a.rt.nodes.len()
+    while i > 1 {
+        i -= 1
+        if a.rt.text(i, "label") != label && a.rt.text(i, "pos") != label && a.rt.text(i, "title") != label { continue }
+        let at = i
+        while at > 0 {
+            if a.rt.nodes[at].el == .Menu { let m = a.rt.memory(a.rt.nodes[at].key); a.rt.mems[m].open = true; a.rt.dirty = true; return }
+            if happ.truthy(a.rt.get(at, "disabled")) { return }
+            let act = a.rt.does(at, "@click")
+            if act > 0 { for m in 0..a.rt.mems.len() { a.rt.mems[m].open = false }; a.rt.fire(act, []); return }
+            at = a.rt.nodes[at].up
+        }
+    }
+}
+
+fn write(mut a: happ_draw.App, label: str, text: str) {
+    for i in 1..a.rt.nodes.len() {
+        if a.rt.text(i, "label") != label { continue }
+        let act = a.rt.does(i, "@value")
+        if act > 0 { let v = a.rt.str(text); a.rt.fire_value(act, v); return }
+    }
+}
+
+priv fn space(sid: str, name: str, line: str, icon: str, color: str) -> str { "{\"sid\":\"$sid\",\"name\":\"$name\",\"description\":\"$line\",\"services\":[\"hero_planner\",\"hero_books\"],\"theme\":{\"icon\":\"$icon\",\"color\":\"$color\"},\"access\":[],\"start\":{}}" }
+priv fn hero_row(key: str, title: str, line: str) -> str { "{\"key\":\"$key\",\"title\":\"$title\",\"line\":\"$line\",\"place\":\"here\",\"main\":false,\"own\":false}" }
+
+priv fn made_up(s: str, domain: str, method: str, params: str) -> std.Result<str, Fault> {
+    let ann = "{\"id\":\"1\",\"key\":\"k1\",\"name\":\"Ann de Wit\"}"
+    let bob = "{\"id\":\"2\",\"key\":\"k2\",\"name\":\"Bo\"}"
+    let parts = "[{\"name\":\"Hero Router\",\"line\":\"reaches your Heroes, and keeps your key\",\"state\":\"${if s == "start_update" { "too old" } else { "missing" }}\"},{\"name\":\"Hero Proc\",\"line\":\"keeps the programs of Hero running\",\"state\":\"${if s == "start_install" { "missing" } else { "ready" }}\"}]"
+    match "$domain.$method" {
+        "start.look" => .Ok(match s {
+            "start_busy" => "{\"what\":\"busy\",\"title\":\"Starting Hero\",\"line\":\"It was not running on this computer\",\"parts\":$parts,\"button\":\"\",\"why\":\"\"}"
+            "start_install" => "{\"what\":\"install\",\"title\":\"Two things are missing\",\"line\":\"Freeflow reaches your Heroes through two small programs on this computer. It installs what is missing, for you only, and nothing else.\",\"parts\":$parts,\"button\":\"Install\",\"why\":\"\"}"
+            "start_update" => "{\"what\":\"update\",\"title\":\"Hero Router is too old\",\"line\":\"The one on this computer does not know what Freeflow asks of it. Your key and your Heroes stay as they are.\",\"parts\":$parts,\"button\":\"Update\",\"why\":\"\"}"
+            "start_failed" => "{\"what\":\"failed\",\"title\":\"That could not be installed\",\"line\":\"Nothing was lost. You can try it again.\",\"parts\":$parts,\"button\":\"Try again\",\"why\":\"curl: (6) Could not resolve host\"}"
+            _ => "{\"what\":\"ready\"}"
+        })
+        "person.look" => .Ok(match s {
+            "welcome" | "new" | "new_filled" | "new_words" | "bring" | "words" | "file" | "file_none" => "{\"signed\":false,\"newly\":false,\"last\":\"\",\"people\":[]}"
+            "choose" => "{\"signed\":false,\"newly\":false,\"last\":\"\",\"people\":[$ann,$bob]}"
+            "password" | "password_wrong" => "{\"signed\":false,\"newly\":false,\"last\":\"k1\",\"people\":[$ann,$bob]}"
+            _ => "{\"signed\":true,\"name\":\"Ann de Wit\",\"key\":\"k1\",\"newly\":false,\"last\":\"k1\",\"people\":[]}"
+        })
+        "person.make" => .Ok("{\"words\":\"these are twelve made up words that open nothing for nobody ever\",\"why\":\"\"}")
+        "person.files" => .Ok(if s == "file" { "[\"ann.key\",\"old_laptop.key\"]" } else { "[]" })
+        "person.enter" => no("That is not your password")
+        "heroes.list" | "heroes.ledger" => .Ok(if s == "home_empty" { "{\"heroes\":[],\"ledger\":\"\"}" } else {
+            "{\"heroes\":[${hero_row("a", "The Office", "")},${hero_row("own", "This computer", "")},${hero_row("n", "Studio", "")},${hero_row("w", "Attic", "")},${hero_row("r", "Lab of Bo", "")}],\"ledger\":\"${if s == "home_ledger" { "The ledger does not answer" } else { "" }}\"}"
+        })
+        "heroes.known" => .Ok("{\"total\":85,\"found\":85,\"heroes\":[{\"key\":\"own\",\"title\":\"This computer\",\"line\":\"The Hero that runs here\",\"reachable\":true,\"own\":true},{\"key\":\"a\",\"title\":\"The Office\",\"line\":\"Where the books are kept\",\"reachable\":true,\"own\":false},{\"key\":\"b\",\"title\":\"Studio\",\"line\":\"\",\"reachable\":true,\"own\":false},{\"key\":\"c\",\"title\":\"Attic\",\"line\":\"The old box\",\"reachable\":false,\"own\":false}]}")
+        "heroes.add" => no("Part of this link is missing. Copy all of it")
+        "links.open" => no("This link does not say which space it leads to")
+        "space.at" => .Ok(
+            if params.contains("\"a\"") { "{\"state\":\"ready\",\"line\":\"\",\"admin\":true,\"own\":false,\"spaces\":[${if s == "adding_none" { space("1", "House by the lake", "", "house", "").replace("\"hero_planner\",\"hero_books\"", "") } else { space("1", "House by the lake", "The repairs, who does them and what they cost", "house", "#d9774a") }},${space("2", "Books", "Bills and payments of this year", "wallet", "#2f9e8f")},${space("3", "Everyday", "", "", "")}]}" }
+            else if params.contains("own") { "{\"state\":\"ready\",\"line\":\"\",\"admin\":true,\"own\":true,\"spaces\":[]}" }
+            else if params.contains("\"n\"") { "{\"state\":\"none\",\"line\":\"Freeflow is not on this Hero yet\",\"admin\":true,\"own\":false,\"spaces\":[]}" }
+            else if params.contains("\"w\"") { "{\"state\":\"away\",\"line\":\"No answer\",\"admin\":false,\"own\":false,\"spaces\":[]}" }
+            else { "{\"state\":\"refused\",\"line\":\"You have no access to this Hero\",\"admin\":false,\"own\":false,\"spaces\":[]}" }
+        )
+        "space.space_services" => .Ok("[\"hero_planner\",\"hero_books\",\"hero_slides\",\"hero_editor\",\"hero_communicator\",\"hero_proc\",\"hero_router\",\"hero_db\",\"hero_foundry\",\"hero_biz\",\"hero_browser\",\"hero_whiteboard\",\"hero_photos\"]")
+        "space.space_offers" => .Ok("[{\"is\":\"hero_planner/board\",\"title\":\"Board\",\"line\":\"Cards in columns, for the work that is going on\",\"icon\":\"layout_dashboard\",\"service\":\"hero_planner\",\"forms\":[\"card\",\"page\"],\"layout\":false},{\"is\":\"hero_planner/todo\",\"title\":\"To do\",\"line\":\"What is yours to do, today and later\",\"icon\":\"check\",\"service\":\"hero_planner\",\"forms\":[\"card\",\"column\",\"page\"],\"layout\":false},{\"is\":\"hero_books/bills\",\"title\":\"Bills\",\"line\":\"What came in, and what is not paid\",\"icon\":\"wallet\",\"service\":\"hero_books\",\"forms\":[\"card\",\"row\",\"page\"],\"layout\":false},{\"is\":\"blood_freeflow/rows\",\"title\":\"Rows\",\"line\":\"\",\"icon\":\"\",\"service\":\"blood_freeflow\",\"forms\":[],\"layout\":true}]")
+        "session.session_mine" => .Ok(if s == "earlier_none" { "[]" } else { "[{\"sid\":\"s1\",\"space_sid\":\"1\",\"begun_at\":1798720000,\"last_at\":1798726800,\"last\":\"Paid the bill of the roof\",\"steps\":12,\"members\":[\"k1\"]},{\"sid\":\"s2\",\"space_sid\":\"1\",\"begun_at\":1798600000,\"last_at\":1798640000,\"last\":\"Added Board\",\"steps\":1,\"members\":[\"k1\"]}]" })
+        _ => .Ok("true")
+    }
+}

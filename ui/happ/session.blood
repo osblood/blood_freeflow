@@ -1,0 +1,145 @@
+namespace freeflow_ui
+
+/// A session: a bar with the few things that the window itself can do, and below it the picture that the Hero makes.
+pub const SESSION: str = r##"
+view session "Session"
+import "widgets/parts"
+
+state hero: string = ""
+state title: string = ""
+state space: string = ""
+state name: string = ""
+state sid: string = ""
+
+state can_back: bool = false
+state can_forward: bool = false
+state differs: bool = false
+state away: string = ""
+state over: string = ""
+state adds: bool = false
+
+stream live = here.session.watch(hero=hero, sid=sid)
+    on moved
+        set can_back = data.back
+        set can_forward = data.forward
+        set differs = data.differs
+    on away: set away = data.line
+    on here: set away = ""
+    on over: set over = data.why
+
+query at = here.space.at(hero=hero)
+let mine = at.?value.?spaces.orValue([]).filter(s, s.sid == space).first().orValue({})
+let bare = size(mine) > 0 && size(mine.services) == 0
+let narrow = ui.width < 1100
+
+action move(where: string) = call here.session.session_go(hero=hero, req={sid=sid, where=where})
+    on err: toast danger err.message
+action arrange(to: string) = call here.session.arrange(hero=hero, session=sid, text=to)
+    on err: toast danger err.message
+action keep() = call here.session.session_keep(hero=hero, sid=sid)
+    on ok: toast success "New sessions of this space begin here now"
+    on err: toast danger err.message
+action link(kind: string) = call here.links.make(hero=hero, space=space, name=name, session=sid, text=kind)
+    on ok
+        copy result
+        toast success "The link is on your clipboard"
+    on err: toast danger err.message
+
+command back "Back" keys="mod+[": if can_back: move(where="back")
+command forward "Forward" keys="mod+]": if can_forward: move(where="forward")
+command add "Add" keys="mod+k": set adds = true
+
+Column width="fill" height="fill" grow=true gap=0
+    Row width="fill" height=50 gap=1 pad_x=3 align=center
+        Spacer width=BESIDE
+        Row gap=1.5 pad_x=2 pad_y=1.5 radius=10 hover_bg="hover" align=center label=("Back to your Heroes from " + title)
+            on click: go main
+            Icon "chevron_left" size=16 tone=mut
+            Text text.end(title, 28) size=14 tone=mut nowrap=true
+        Text text.end(name, 36) size=15 weight=bold nowrap=true
+        Spacer width=8
+        Button "Back" icon="arrow_left" icon_only=true tone=quiet size=sm disabled=(!can_back || move.running)
+            on click: move(where="back")
+        Button "Forward" icon="arrow_right" icon_only=true tone=quiet size=sm disabled=(!can_forward || move.running)
+            on click: move(where="forward")
+        Spacer
+        if away != "" && over == ""
+            Row gap=2.5 align=center pad_x=2
+                Spinner ""
+                Text away size=13.5 nowrap=true
+        elif over == ""
+            if differs
+                Button "Keep as start" size=sm icon="pin" busy=keep.running disabled=keep.running
+                    on click: keep()
+            MenuButton icon="link" title="Copy link" tone=quiet size=sm
+                menu
+                    MenuItem "Link to this view" icon="image"
+                        on click: link(kind="view")
+                    MenuItem "Link to this step" icon="history"
+                        on click: link(kind="step")
+            MenuButton icon="layout_grid" title="Layout" tone=quiet size=sm
+                menu
+                    MenuItem "Free" icon="layout_dashboard"
+                        on click: arrange(to="blood_freeflow/free")
+                    MenuItem "Rows" icon="rows_2"
+                        on click: arrange(to="blood_freeflow/rows")
+                    MenuItem "Sidebar" icon="panel_left"
+                        on click: arrange(to="blood_freeflow/sidebar")
+            Button "Add" icon="plus" size=sm tone=primary width=80
+                on click: set adds = true
+    if over != ""
+        Middle
+            EmptyState over icon="circle_check" action="To your Heroes"
+                on action: go main
+    else
+        Inside "session" width="fill" height=(ui.height - 50)
+
+Adding open=adds hero=hero sid=sid space=space bare=bare
+    on close: set adds = false
+    on edit
+        set adds = false
+        go space(hero=hero, title=title, sid=space, name=mine.name, description=mine.description, services=mine.services, icon=mine.theme.icon, color=mine.theme.color)
+
+component Adding(open: bool, hero: string, sid: string, space: string, bare: bool)
+    event close()
+    event edit()
+    state find: string = ""
+    query offers = here.space.space_offers(hero=hero, sid=space)
+        when open
+    action put(is: string, form: string) = call here.session.view_add(hero=hero, req={sid=sid, into="", component={id="", is=is, place="", form=form, state="", inside=[]}})
+        on ok
+            set find = ""
+            emit close()
+        on err: toast danger err.message
+    let word = find.trim().lowerAscii()
+    let all = offers.?value.orValue([]).filter(o, !o.layout)
+    let hits = all.filter(o, word == "" || (o.title + " " + o.line + " " + o.service).lowerAscii().contains(word))
+    fn named(f: string) -> string = f == "card" ? "Card" : f == "row" ? "Row" : f == "column" ? "Column" : f == "page" ? "Page" : f
+    Modal "Add to the view" open=open width=580
+        on close: emit close()
+        if bare
+            EmptyState "This space works with nothing yet" icon="puzzle" sub="Choose what it works with, and its components show here." action="Edit the space"
+                on action: emit edit()
+        else
+            TextInput value<=>find placeholder="What do you need?" label="What do you need?" focus=true width="fill"
+            if offers.?error.?message.orValue("") != ""
+                Fault offers.error.message
+            elif size(all) == 0 && offers.loading
+                Skeleton rows=4
+            Column gap=0 width="fill"
+                for o in hits key o.is max 100
+                    Row gap=3 pad_x=2.5 pad_y=2.5 radius=14 hover_bg="hover" align=center width="fill" label=("Add " + o.title)
+                        on click: put(is=o.is, form="")
+                        Box width=38 height=38 radius=12 bg="soft" align=center justify=center
+                            Icon (o.icon != "" ? o.icon : "puzzle") size=18 tone=accent
+                        Column gap=0.25 fill=true
+                            Text o.title size=15 weight=medium nowrap=true
+                            if o.line != ""
+                                Text text.end(o.line, 80) size=13 tone=mut nowrap=true
+                        for f in o.forms key f max 4
+                            Button named(f) size=sm tone=quiet
+                                on click: put(is=o.is, form=f)
+                empty
+                    if !offers.loading
+                        EmptyState (size(all) == 0 ? "Nothing that this space works with has a component" : "Nothing by that name") icon="search"
+"##

@@ -1,0 +1,23 @@
+namespace freeflow_ui
+
+test "only what a window may do is done, and only where it may" {
+    assert safe_name("../../.zshrc") == "_.._.zshrc" && safe_name("a b.pdf") == "a b.pdf" && safe_name("..") == "file" && safe_name("/etc/x") == "_etc_x"
+    assert word_of("hero=ab&sid=x%2Fy%20z", "sid") == "x/y z" && word_of("hero=ab", "sid") == "" && word_of("a=%zz", "a") == "%zz"
+}
+
+test "of many letters only the last text goes" {
+    let a = happ.Deed.Text { act: 1, text: "h", nr: 1, hush: false }
+    let b = happ.Deed.Text { act: 1, text: "ho", nr: 2, hush: false }
+    let c = happ.Deed.Text { act: 2, text: "ho", nr: 2, hush: false }
+    assert is_older(a, b) && !is_older(b, c) && !is_older(a, .Shut) && !is_older(.Shut, .Shut)
+    assert is_older(.Size { key: 1, w: 1, h: 1 }, .Size { key: 1, w: 2, h: 1 }) && !is_older(.Size { key: 1, w: 1, h: 1 }, .Size { key: 2, w: 2, h: 1 })
+}
+
+test "a link that leads nowhere says why" {
+    assert opened(.Ok("{\"id\":1,\"result\":{\"hero\":\"a\",\"session\":\"s\"}}")) == .Ok(Opened { hero: "a", session: "s" })
+    assert opened(.Ok("{\"error\":{\"code\":5,\"message\":\"no\"}}")) == .Err("no") && opened(.Err("x")) == .Err("x") && opened(.Ok("?")) is .Err(_)
+}
+
+test "what stops for a while goes on, and what is gone is over" {
+    for (k, over) in [(Trouble.NoAnswer, false), (.NoRouter, false), (.NoService, false), (.Unknown, false), (.Refused, true), (.Other, true), (.TooOld, true)] { let (line, o) = line_of(Fault { kind: k, text: "x" }); assert o == over && line != "" }
+}

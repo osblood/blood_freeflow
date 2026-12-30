@@ -1,0 +1,309 @@
+/// The service `here`: what the screens ask of the window itself. The answers are made beside the drawing, by several tasks at
+/// once, so nothing waits for a Hero while it holds the lock.
+namespace freeflow_ui
+
+/// What the window knows while it is open.
+pub struct Mind {
+    pub here: Here
+    /// A window for tests, for a person who did not give a password: nothing goes to the ledger.
+    pub trial: bool = false
+    pub who: Option<Person> = .None
+    /// Who made a key just now, and has not said yet that the words are written down.
+    pub newly: Option<Person> = .None
+    pub mend: Repair = Repair {}
+    pub kept: Kept = Kept {}
+    pub own: str = ""
+    /// The Heroes of the person on the ledger, or why they are not known.
+    pub book: Vec<str> = []
+    pub main: str = ""
+    pub book_why: str = ""
+    /// A link that waits until somebody signed in.
+    pub link: str = ""
+}
+
+/// All that the screens send, each under one name.
+@derive(std.Json)
+priv struct Asked {
+    hero: str = "", text: str = "", title: str = "", find: str = "", id: str = "", name: str = "", password: str = "", words: str = "", file: str = ""
+    space: str = "", session: str = "", most: u64 = 40
+}
+
+@derive(std.Json)
+priv struct WhoSaid { name: str = "", key: str = "", signed: bool = false, newly: bool = false, last: str = "", people: Vec<Person> = [], fault: str = "" }
+
+@derive(std.Json)
+priv struct WordsSaid { words: str = "", why: str = "" }
+
+/// Where a link led: what the screen of a session needs.
+@derive(std.Json, Eq)
+pub struct Opened { pub hero: str = "", pub title: str = "", pub space: str = "", pub name: str = "", pub session: str = "" }
+
+@derive(std.Json)
+priv struct StepRow { id: str = "", view: Option<std.json.Value> = .None }
+
+@derive(std.Json)
+priv struct SessionRow { sid: str = "", steps: Vec<StepRow> = [], now: str = "" }
+
+/// The top of a view.
+@derive(std.Json)
+priv struct PartRow { id: str = "", is: str = "" }
+
+@derive(std.Json)
+priv struct SpaceRow { sid: str = "", name: str = "" }
+
+@derive(std.Json)
+priv struct JobRow { phase: str = "", error: str = "" }
+
+pub fn no(text: str) -> std.Result<str, Fault> { .Err(Fault { kind: .Other, text: text.clone() }) }
+priv fn yes() -> std.Result<str, Fault> { .Ok("true") }
+priv fn secs() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+/// An answer of which only the text of the fault matters.
+priv fn plain(r: std.Result<str, str>) -> std.Result<str, Fault> { match r { .Ok(x) => .Ok(x.clone()), .Err(why) => no(why) } }
+
+/// Answers one call of a screen. `fixes`: what is to be started, installed or updated, for the task that does that.
+pub fn answer(mind: view std.sync.Mutex<Mind>, fixes: view std.sync.Channel<Need>, domain: str, method: str, params: str) -> std.Result<str, Fault>
+    needs { Router, std.sys.Fs, std.sys.Net, std.sys.Clock }
+{
+    if domain == "start" { start_answer(mind, fixes, method) } else { answer_here(mind, domain, method, params) }
+}
+
+/// All but what this computer needs: that is there already.
+pub fn answer_here(mind: view std.sync.Mutex<Mind>, domain: str, method: str, params: str) -> std.Result<str, Fault> needs { Router, std.sys.Fs, std.sys.Clock } {
+    match domain {
+        "person" => person_answer(mind, method, asked(params))
+        "heroes" => heroes_answer(mind, method, asked(params))
+        "links" => links_answer(mind, method, asked(params))
+        "space" | "session" => {
+            if method == "at" { return .Ok(std.json.encode(spaces_at(asked(params).hero, own_of(mind), remotes().unwrap_or([])))) }
+            if method == "arrange" { return arrange(own_of(mind), asked(params)) }
+            let .Some((key, rest)) = without_hero(params) else { return no("This does not say on which Hero") }
+            at_hero(key, own_of(mind), domain, method, rest)
+        }
+        _ => no("The window does not know $domain.$method")
+    }
+}
+
+priv fn asked(params: str) -> Asked { std.json.decode<Asked>(params) catch { std.json.Bad { .. } => Asked {} } }
+
+/// The key of the Hero of this computer, asked once.
+priv fn own_of(mind: view std.sync.Mutex<Mind>) -> str needs { Router } {
+    let own = mind.with { m => m.own.clone() }
+    if own != "" { return own }
+    let own = own_key()
+    mind.with { mut m => m.own = own.clone() }
+    own
+}
+
+// ---- what this computer needs ----
+
+priv fn start_answer(mind: view std.sync.Mutex<Mind>, fixes: view std.sync.Channel<Need>, method: str) -> std.Result<str, Fault> needs { std.sys.Fs, std.sys.Net } {
+    let here = mind.with { m => m.here.clone() }
+    let found = look_around(here)
+    let need = need_of(found)
+    match method {
+        "look" => {
+            // What is only stopped is started without a question, once.
+            let begin = mind.with { mut m => if need == .Start && !m.mend.busy && !m.mend.started { m.mend = Repair { busy: true, started: true, need, step: "It was not running on this computer" }; true } else { false } }
+            if begin { let _ = fixes.send(need) }
+            .Ok(std.json.encode(say(found, mind.with { m => m.mend.clone() })))
+        }
+        "repair" => {
+            let begin = mind.with { mut m => if need != .Nothing && !m.mend.busy { m.mend.busy = true; m.mend.need = need; m.mend.why = ""; m.mend.step = ""; m.mend.tries += 1; true } else { false } }
+            if begin { let _ = fixes.send(need) }
+            yes()
+        }
+        _ => no("The window does not know start.$method")
+    }
+}
+
+/// Starts, installs or updates what is asked for, one after the other, until the window closes.
+pub fn mend(mind: view std.sync.Mutex<Mind>, fixes: view std.sync.Channel<Need>) needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    while (try fixes.recv()) is .Ok(need) {
+        let (here, tries) = mind.with { m => (m.here.clone(), m.mend.tries) }
+        let why = if need == .Start { start_all(here, look_around(here)) } else { repair(here, need, tries > 1, { step => mind.with { mut m => m.mend.step = step.clone() } }) }
+        mind.with { mut m => m.mend.busy = false; m.mend.why = why.clone() }
+    }
+}
+
+// ---- who it is ----
+
+priv fn person_answer(mind: view std.sync.Mutex<Mind>, method: str, a: Asked) -> std.Result<str, Fault> needs { Router, std.sys.Fs, std.sys.Clock } {
+    match method {
+        "look" => {
+            let said = mind.with { m => WhoSaid { signed: m.who is .Some(_), newly: m.newly is .Some(_), last: m.kept.last.clone(), name: match m.who { .Some(p) => p.name.clone(), .None => "" }, key: match m.who { .Some(p) => p.key.clone(), .None => "" } } }
+            if !said.signed { match people() { .Ok(all) => said.people = all, .Err(f) => return .Err(f) } }
+            .Ok(std.json.encode(said))
+        }
+        "make" => match make_key(a.name, a.password, secs()) {
+            .Ok(k) => { mind.with { mut m => m.newly = .Some(k.who.clone()) }; .Ok(std.json.encode(WordsSaid { words: k.words.clone(), why: k.why.clone() })) }
+            .Err(why) => no(why)
+        }
+        // The words are written down: from now on they are nowhere on this computer.
+        "written" => match mind.with({ mut m => m.newly.take() }) { .Some(who) => { signed_in(mind, who); yes() }, .None => no("There is no new key") }
+        "enter" => {
+            let who: Option<Person> = match people() { .Ok(all) => { let hit = .None; for p in all { if p.id == a.id { hit = .Some(p.clone()) } }; hit }, .Err(f) => return .Err(f) }
+            let .Some(p) = who else { return no("This key is not on this computer any more") }
+            match enter(p, a.password, secs()) { .Ok(_) => { signed_in(mind, p); yes() }, .Err(why) => no(why) }
+        }
+        "bring_words" => brought(mind, bring_words(a.name, a.words, a.password, secs()))
+        "bring_file" => brought(mind, bring_file(a.file, a.password, secs()))
+        "files" => match key_files() { .Ok(all) => .Ok(std.json.encode(all)), .Err(f) => .Err(f) }
+        "leave" => { mind.with { mut m => m.who = .None; m.newly = .None; m.book.clear(); m.main = ""; m.book_why = "" }; yes() }
+        _ => no("The window does not know person.$method")
+    }
+}
+
+priv fn brought(mind: view std.sync.Mutex<Mind>, r: std.Result<Person, str>) -> std.Result<str, Fault> needs { std.sys.Fs } {
+    match r { .Ok(p) => { signed_in(mind, p); yes() }, .Err(why) => no(why) }
+}
+
+priv fn signed_in(mind: view std.sync.Mutex<Mind>, who: Person) needs { std.sys.Fs } {
+    mind.with { mut m =>
+        m.who = .Some(who.clone())
+        m.kept.last = who.key.clone()
+        // The next time it only asks who it is: nothing is lost when this cannot be written.
+        let _ = write_kept(m.here.kept, m.kept)
+    }
+}
+
+priv fn who_of(mind: view std.sync.Mutex<Mind>) -> std.Result<Person, Fault> { match mind.with({ m => m.who.clone() }) { .Some(p) => .Ok(p), .None => .Err(Fault { kind: .Refused, text: "Sign in first" }) } }
+
+// ---- their Heroes ----
+
+priv fn list_of(mind: view std.sync.Mutex<Mind>, who: Person) -> std.Result<HeroList, Fault> needs { Router } {
+    let own = own_of(mind)
+    let all = match remotes() { .Ok(r) => r, .Err(f) => return .Err(f) }
+    let (mine, book, main, why) = mind.with { m => (m.kept.of(who.key), m.book.clone(), m.main.clone(), m.book_why.clone()) }
+    .Ok(HeroList { heroes: hero_list(mine, book, main, all, own), ledger: why })
+}
+
+priv fn heroes_answer(mind: view std.sync.Mutex<Mind>, method: str, a: Asked) -> std.Result<str, Fault> needs { Router, std.sys.Fs, std.sys.Clock } {
+    let who = match who_of(mind) { .Ok(p) => p, .Err(f) => return .Err(f) }
+    match method {
+        "list" => match list_of(mind, who) { .Ok(l) => .Ok(std.json.encode(l)), .Err(f) => .Err(f) }
+        // The same with what the ledger says now. It can take a while.
+        "ledger" => {
+            match on_ledger(who.key, remotes().unwrap_or([])) {
+                .Ok(b) => mind.with { mut m => m.book = b.heroes.clone(); m.main = b.main.clone(); m.book_why = "" }
+                .Err(why) => mind.with { mut m => m.book_why = why.clone() }
+            }
+            match list_of(mind, who) { .Ok(l) => .Ok(std.json.encode(l)), .Err(f) => .Err(f) }
+        }
+        "known" => {
+            let listed = match list_of(mind, who) { .Ok(l) => [h.key.clone() for h in l.heroes], .Err(f) => return .Err(f) }
+            .Ok(std.json.encode(known_heroes(a.find, listed, remotes().unwrap_or([]), own_of(mind), a.most)))
+        }
+        "add" => add_hero(mind, who, a)
+        "remove" => {
+            let (trial, listed) = mind.with { m => (m.trial, m.book.contains(a.hero)) }
+            let why = if !trial && listed { unwrite_hero(who, a.hero, remotes().unwrap_or([])) } else { "" }
+            let kept = mind.with { mut m =>
+                if why == "" && !m.trial { m.book.retain { k => k != a.hero } }
+                let still = m.book.contains(a.hero)
+                m.kept.remove(who.key, a.hero, still)
+                write_kept(m.here.kept, m.kept)
+            }
+            if kept != "" { return no(kept) }
+            .Ok(std.json.encode(Changed { key: a.hero.clone(), ledger: why }))
+        }
+        "install" => install_on(node_of(a.hero, own_of(mind)))
+        _ => no("The window does not know heroes.$method")
+    }
+}
+
+/// `text`: what was pasted, or the key of one that was chosen.
+priv fn add_hero(mind: view std.sync.Mutex<Mind>, who: Person, a: Asked) -> std.Result<str, Fault> needs { Router, std.sys.Fs, std.sys.Clock } {
+    let link = match read_hero(a.text) { .Ok(l) => l, .Err(why) => return no(why) }
+    let all = match remotes() { .Ok(r) => r, .Err(f) => return .Err(f) }
+    let own = own_of(mind)
+    if mind.with({ m => m.kept.of(who.key).heroes.any { h => h.key == link.key } }) { return no("This Hero is in your list already") }
+    let one = match reach_hero(link, a.title, all, own) { .Ok(h) => h, .Err(why) => return no(why) }
+    let why = mind.with { mut m => m.kept.add(who.key, one); write_kept(m.here.kept, m.kept) }
+    if why != "" { return no(why) }
+    let trial = mind.with { m => m.trial }
+    let now = remotes().unwrap_or(all)
+    let ledger = if trial { "This window is for tests" } else { write_hero(who, one.key, now, secs()) }
+    if ledger == "" { mind.with { mut m => if !m.book.contains(one.key) { m.book.push(one.key.clone()) } } }
+    .Ok(std.json.encode(Changed { key: one.key.clone(), title: title_of(one.key, one.title, now, own), ledger }))
+}
+
+/// Asks a Hero to install Freeflow, and waits until it did. Its own router does the work, for whoever may.
+priv fn install_on(node: str) -> std.Result<str, Fault> needs { Router, std.sys.Clock } {
+    let text = match Router.ask(node, "hero_router", "servicedir", "action_run", "{\"request\":{\"names\":[\"$FREEFLOW\"],\"action\":\"start\"}}") {
+        .Ok(x) => x
+        .Err(f) => return .Err(Fault { kind: f.kind, text: if f.kind == .Refused { "Only an admin of this Hero can install it" } else { f.text } })
+    }
+    let job = std.json.decode<str>(text) catch { std.json.Bad { .. } => return no("The Hero gave an answer that cannot be read") }
+    let silent: u64 = 0
+    for _ in 0..600 {
+        std.sys.Clock.sleep(std.time.millis(1500))
+        match Router.ask(node, "hero_router", "servicedir", "job_get", "{\"job_id\":${std.json.encode(job)}}") {
+            // It may be away for a moment while it installs.
+            .Err(f) => { silent += 1; if silent > 20 { return .Err(f) } }
+            .Ok(x) => {
+                silent = 0
+                let j = std.json.decode<JobRow>(x) catch { std.json.Bad { .. } => JobRow {} }
+                if j.phase == "done" { return yes() }
+                if j.phase == "error" { return no(if j.error == "" { "It could not be installed" } else { j.error }) }
+            }
+        }
+    }
+    no("It takes too long. Look again later")
+}
+
+/// What stands in the view goes into another layout. The layout is the top of the view, when it has one.
+priv fn arrange(own: str, a: Asked) -> std.Result<str, Fault> needs { Router } {
+    let text = match at_hero(a.hero, own, "session", "session_read", "{\"sid\":${j(a.session)}}") { .Ok(x) => x, .Err(f) => return .Err(f) }
+    let s = std.json.decode<SessionRow>(text) catch { std.json.Bad { .. } => return no("The Hero gave an answer that cannot be read") }
+    for x in s.steps {
+        if x.id != s.now { continue }
+        let .Some(view) = x.view else { break }
+        let top = std.json.decode<PartRow>(std.json.encode(view)) catch { std.json.Bad { .. } => return no("The Hero gave an answer that cannot be read") }
+        if top.is.starts_with("$FREEFLOW/") { return at_hero(a.hero, own, "session", "view_set", "{\"req\":{\"sid\":${j(a.session)},\"component\":${j(top.id)},\"is\":${j(a.text)}}}") }
+        let by = "{\"id\":\"\",\"is\":${j(a.text)},\"place\":\"\",\"form\":\"\",\"state\":\"\",\"inside\":[${std.json.encode(view)}]}"
+        return at_hero(a.hero, own, "session", "view_replace", "{\"req\":{\"sid\":${j(a.session)},\"component\":${j(top.id)},\"by\":$by}}")
+    }
+    no("There is no view yet")
+}
+
+// ---- links ----
+
+priv fn links_answer(mind: view std.sync.Mutex<Mind>, method: str, a: Asked) -> std.Result<str, Fault> needs { Router } {
+    let own = own_of(mind)
+    match method {
+        // `text`: `view`, a link to the view as it is now, or `step`, one to this step of this session.
+        "make" => {
+            let text = match at_hero(a.hero, own, "session", "session_read", "{\"sid\":${std.json.encode(a.session)}}") { .Ok(x) => x, .Err(f) => return .Err(f) }
+            let s = std.json.decode<SessionRow>(text) catch { std.json.Bad { .. } => return no("The Hero gave an answer that cannot be read") }
+            let l = Link { hero: a.hero.clone(), name: a.name.clone(), space: a.space.clone() }
+            if a.text == "step" { l.session = a.session.clone(); l.step = s.now.clone(); return .Ok(std.json.encode(l.text())) }
+            for x in s.steps { if x.id == s.now && x.view is .Some(v) { l.view = std.json.encode(v) } }
+            if l.view == "" { return no("There is no view to make a link of") }
+            let t = l.text()
+            // Whoever gets it must be able to read it.
+            match read_link(t) { .Ok(_) => .Ok(std.json.encode(t)), .Err(why) => no(why) }
+        }
+        "open" => {
+            if who_of(mind) is .Err(f) { return .Err(f) }
+            match open_link(a.text, own) { .Ok(o) => .Ok(std.json.encode(o)), .Err(f) => .Err(f) }
+        }
+        _ => no("The window does not know links.$method")
+    }
+}
+
+pub fn open_link(text: str, own: str) -> std.Result<Opened, Fault> needs { Router } {
+    let l = match read_link(text) { .Ok(x) => x, .Err(why) => return .Err(Fault { kind: .Other, text: why }) }
+    let out = Opened { hero: l.hero.clone(), title: title_of(l.hero, "", remotes().unwrap_or([]), own), space: l.space.clone(), name: l.name.clone(), session: l.session.clone() }
+    if l.session != "" {
+        if l.step != "" { if at_hero(l.hero, own, "session", "session_go", "{\"req\":{\"sid\":${j(l.session)},\"where\":${j(l.step)}}}") is .Err(f) { return .Err(f) } }
+    } else {
+        let view = if l.view == "" { "" } else { ",\"view\":${l.view}" }
+        match at_hero(l.hero, own, "session", "session_begin", "{\"req\":{\"space_sid\":${j(l.space)}$view}}") {
+            .Ok(x) => out.session = (std.json.decode<SessionRow>(x) catch { std.json.Bad { .. } => return .Err(Fault { kind: .Other, text: "The Hero gave an answer that cannot be read" }) }).sid
+            .Err(f) => return .Err(f)
+        }
+    }
+    // What the space is called now, and not what it was called in the link.
+    if at_hero(l.hero, own, "space", "space_mine", "{}") is .Ok(x) { for s in std.json.decode<Vec<SpaceRow>>(x) catch { std.json.Bad { .. } => [] } { if s.sid == l.space { out.name = s.name.clone() } } }
+    .Ok(out)
+}

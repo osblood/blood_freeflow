@@ -1,0 +1,28 @@
+namespace freeflow_ui
+
+priv fn kind(t: std.Result<str, Fault>) -> Trouble { match t { .Err(f) => f.kind, .Ok(_) => .Other } }
+
+test "an answer is taken apart" {
+    assert split_answer(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello and more")) == (200, "hello")
+    assert split_answer(std.bytes.of_str("HTTP/1.1 502 Bad\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n")) == (502, "abcde")
+    assert split_answer(std.bytes.of_str("HTTP/1.1 2")) == (0, "")
+    // A chunk that is not all there yet stays.
+    let (got, used) = unchunk(std.bytes.of_str("3\r\nabc\r\n5\r\nde"))
+    assert std.text.from_utf8_lossy(got.view_of()) == "abc" && used == 8
+}
+
+test "what an answer says, near and far" {
+    assert read_answer(200, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[1,2]}") is .Ok("[1,2]")
+    assert kind(read_answer(200, "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"no service named 'blood_freeflow' is known here\",\"data\":{\"error\":\"unknown_service\"}}}")) == .NoService
+    // As a far Hero says it: the answer is text in the answer.
+    assert kind(read_answer(404, "{\"error\":\"{\\\"error\\\":{\\\"code\\\":-32000,\\\"message\\\":\\\"unknown_service: no service named 'x' is known here\\\"}}\"}")) == .NoService
+    assert kind(read_answer(504, "{\"error\":\"no reply received over mycelium within the reply timeout\",\"status\":504}")) == .NoAnswer
+    assert kind(read_answer(404, "`x` is not a node on this router. Known: a, b")) == .Unknown
+    assert kind(read_answer(200, "{\"error\":{\"code\":-32601,\"message\":\"method not found: space_mine\"}}")) == .TooOld
+    assert kind(read_answer(403, "{\"error\":{\"code\":-32003,\"message\":\"You have no access to this Hero\"}}")) == .Refused
+    assert read_answer(200, "{\"error\":{\"code\":7,\"message\":\"A space needs a name\"}}") is .Err(Fault { kind: .Other, text: "A space needs a name" })
+}
+
+test "only plain names go into a path" {
+    assert is_plain("god_supernode") && is_plain("0a1b2c3d") && !is_plain("../x") && !is_plain("a/b") && !is_plain("") && !is_plain("a b") && !is_plain("a\r\nb")
+}

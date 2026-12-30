@@ -1,0 +1,198 @@
+namespace freeflow_ui
+
+/// The first screen after signing in: the Heroes of a person, each with its spaces.
+pub const HOME: str = r##"
+view main "Freeflow"
+import "widgets/parts"
+import "widgets/start"
+import "widgets/person"
+
+query need = here.start.look()
+let ready = need.?value.?what.orValue("") == "ready"
+query me = here.person.look()
+    when ready
+let who = me.?value.orValue({})
+
+if !ready
+    if need.?value.?what.orValue("") != "" || need.?error.?message.orValue("") != ""
+        Starting
+elif who.?signed.orValue(false)
+    Home name=who.name
+        on again: reload need
+        on left: reload me
+elif size(who) > 0
+    SignIn people=who.people last=who.last newly=who.newly
+        on signed: reload me
+elif me.?error.?message.orValue("") != ""
+    Middle
+        Fault me.error.message
+        Button "Try again" tone=primary
+            on click
+                reload need
+                reload me
+
+component Home(name: string)
+    event again()
+    event left()
+    query list = here.heroes.list()
+    # The same, with what the ledger says now. It comes later.
+    query ledger = here.heroes.ledger()
+        refresh every 300s
+    action leave() = call here.person.leave()
+        on ok: emit left()
+    # Taken away a moment ago: the lists still have it until they are there again.
+    state off: [string] = []
+    let heroes = ledger.?value.?heroes.orValue(list.?value.?heroes.orValue([])).filter(h, !(h.key in off))
+    let about = ledger.?value.?ledger.orValue("")
+    Column width="fill" height="fill" grow=true scroll=true
+        Row width="fill" justify=center align=start pad_x=8 pad_top=5 pad_bottom=16
+            Column width=960 gap=10
+                Row width="fill" align=center gap=2
+                    Text name size=32 weight=bold fill=true nowrap=true
+                    if size(heroes) > 0
+                        Button "Add a Hero" icon="plus"
+                            on click: go add
+                    MenuButton icon="ellipsis" title="More" tone=quiet
+                        menu
+                            MenuItem "Open a link" icon="link"
+                                on click: go open
+                            MenuItem "Sign out" icon="log_out"
+                                on click: leave()
+                if size(heroes) == 0
+                    if list.?error.?message.orValue("") != ""
+                        Column gap=3 width="fill" align=start
+                            Fault list.error.message
+                            Button "Try again"
+                                on click
+                                    reload list
+                                    emit again()
+                    elif !list.loading
+                        Column width="fill" align=center gap=5 pad_y=14
+                            Box width=72 height=72 radius=36 bg="soft" align=center justify=center
+                                Icon "sparkles" size=32 tone=accent
+                            Column gap=2 align=center width="fill"
+                                Text "No Heroes yet" size=22 weight=bold center=true
+                                Text "Add the one on this computer, or one that somebody gave you a link to. Your spaces are on it." size=15 tone=mut line=22 center=true
+                            Button "Add a Hero" tone=primary size=lg icon="plus"
+                                on click: go add
+                for h in heroes key h.key max 60
+                    HeroBlock h
+                        on gone
+                            set off = off + [h.key]
+                            reload list
+                            reload ledger
+                if about != "" && size(heroes) > 0
+                    Text ("Heroes that you added elsewhere are not here now. " + about + ".") size=13 tone=mut
+
+component HeroBlock(h: {})
+    event gone()
+    query at = here.space.at(hero=h.key)
+        refresh every 60s
+    state asks: bool = false
+    action install() = call here.heroes.install(hero=h.key)
+        on ok: reload at
+        on err: toast danger err.message
+    action remove() = call here.heroes.remove(hero=h.key)
+        on ok
+            emit gone()
+            if result.ledger != "": toast warning ("It is off the list here. The ledger still has it: " + result.ledger)
+        on err: toast danger err.message
+    let got = at.?value.orValue({})
+    let state = got.?state.orValue("")
+    Column gap=4 width="fill"
+        Row gap=2 align=center width="fill"
+            Column gap=0.5 fill=true
+                Text h.title size=20 weight=bold nowrap=true
+                if h.line != ""
+                    Text h.line size=13 tone=mut
+            MenuButton icon="ellipsis" title=("More about " + h.title) tone=quiet
+                menu
+                    MenuItem "Look again" icon="refresh_cw"
+                        on click: reload at
+                    MenuItem "Remove from the list" icon="x"
+                        on click: set asks = true
+        if state == "ready" && size(got.spaces) == 0
+            Row width="fill" gap=3
+                NewSpace width=300
+                    on click: go space(hero=h.key, title=h.title)
+        elif state == "ready"
+            Grid min=270 gap=4
+                for s in got.spaces key s.sid max 200
+                    SpaceCard s hero=h.key title=h.title
+                        on gone: reload at
+                NewSpace
+                    on click: go space(hero=h.key, title=h.title)
+        elif state == ""
+            if at.?error.?message.orValue("") != ""
+                HeroLine at.error.message button="Try again"
+                    on click: reload at
+            else
+                Row gap=2.5 align=center pad_y=2
+                    Spinner ""
+                    Text "Looking…" size=14 tone=mut
+        elif state == "none"
+            HeroLine (install.running ? "Installing Freeflow. This can take a few minutes" : got.line) button=(got.admin && !install.running ? "Install" : "") busy=install.running icon="download"
+                on click: install()
+        elif state == "refused"
+            HeroLine got.line icon="lock"
+        else
+            HeroLine got.line button="Try again" busy=at.loading icon=(state == "away" ? "wifi_off" : "circle_alert")
+                on click: reload at
+    Confirm ("Remove " + h.title + "?") open=asks effect="It goes off your list. Nothing on the Hero changes." verb="Remove" tone="danger"
+        on confirm
+            set asks = false
+            remove()
+        on cancel: set asks = false
+
+component NewSpace(width: any = "fill")
+    event click()
+    Row gap=2.5 pad_x=4 min_h=88 width=width radius=20 border=true hover_bg="hover" align=center justify=center label="New space"
+        on click: emit click()
+        Icon "plus" size=17 tone=mut
+        Text "New space" size=15 weight=medium tone=mut
+
+component HeroLine(text: string, button: string = "", busy: bool = false, icon: string = "circle_alert")
+    event click()
+    Row gap=3 pad_x=5 min_h=60 radius=18 bg="quiet" align=center width="fill"
+        if busy
+            Spinner ""
+        else
+            Icon icon size=17 tone=mut
+        Text text size=14.5 tone=mut fill=true
+        if button != ""
+            Button button size=sm
+                on click: emit click()
+
+component SpaceCard(s: {}, hero: string, title: string)
+    event gone()
+    state asks: bool = false
+    action begin() = call here.session.session_begin(hero=hero, req={space_sid=s.sid})
+        on ok: go session(hero=hero, title=title, space=s.sid, name=s.name, sid=result.sid)
+        on err: toast danger err.message
+    action drop() = call here.space.space_drop(hero=hero, sid=s.sid)
+        on ok: emit gone()
+        on err: toast danger err.message
+    Row gap=3.5 pad_x=4 pad_y=4 min_h=88 radius=20 surface=card hover_bg="hover" align=center label=s.name
+        on click: begin()
+        SpaceIcon s.theme.icon color=s.theme.color
+        Column gap=0.75 fill=true justify=center
+            Text s.name size=16 weight=medium nowrap=true
+            if s.description != ""
+                Text text.end(s.description, 70) size=13 tone=mut line=18
+        if begin.running || drop.running
+            Spinner ""
+        else
+            MenuButton icon="ellipsis" title=("More about " + s.name) tone=quiet
+                menu
+                    MenuItem "Earlier sessions" icon="history"
+                        on click: go earlier(hero=hero, title=title, space=s.sid, name=s.name)
+                    MenuItem "Edit" icon="pencil"
+                        on click: go space(hero=hero, title=title, sid=s.sid, name=s.name, description=s.description, services=s.services, icon=s.theme.icon, color=s.theme.color)
+                    MenuItem "Delete" icon="trash" tone="danger"
+                        on click: set asks = true
+    Confirm ("Delete " + s.name + "?") open=asks effect="The space and all its sessions go, for everyone in it. What its services keep stays." verb="Delete" tone="danger"
+        on confirm
+            set asks = false
+            drop()
+        on cancel: set asks = false
+"##

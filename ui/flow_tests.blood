@@ -1,0 +1,137 @@
+/// A person goes through the real screens, and the real answers of the window, before a computer and a Hero that are made up.
+namespace freeflow_ui
+
+priv const HERE_KEY: str = "3d4e5f603d4e5f603d4e5f603d4e5f603d4e5f603d4e5f603d4e5f603d4e5f60"
+priv const GOOD: str = "made up for a test"
+priv const TWELVE: str = "one two three four five six seven eight nine ten eleven twelve"
+
+/// What the made-up computer has.
+priv struct World { keys: Vec<(str, str)> = [], secret: str = "", spaces: Vec<(str, str)> = [], asked: Vec<str> = [], n: u64 = 0 }
+
+/// What a call brings by that name, in `req` or beside it.
+priv fn given(params: str, name: str) -> str {
+    let d = std.json.Doc.parse(params) catch { std.json.Bad { .. } => return "" }
+    let r = d.root().get("req") ?? d.root()
+    if r.get(name) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+priv layer Router.Town(w: std.sync.Mutex<World>): Router {
+    fn ask(hero: str, service: str, domain: str, method: str, params: str) -> std.Result<str, Fault> {
+        w.with { mut w =>
+            w.asked.push("$service.$method")
+            let bad: std.Result<str, Fault> = .Err(Fault { kind: .Other, text: "decryption failed: wrong passphrase" })
+            match method {
+                "secret_get_by_key" => .Err(Fault { kind: .Other, text: "not here" })
+                "remote_view_list" => .Ok("[]")
+                "info_get" => .Ok("{\"pubkey\":\"$HERE_KEY\"}")
+                "master_list" => .Ok("[${std.text.join([("{\"id\":\"$i\",\"public_fingerprint\":\"f$i\",\"status\":\"active\",\"label\":${std.json.encode(n)}}") for (i, n) in w.keys], ",")}]")
+                "master_create_mnemonic" => { w.keys.push(("A1", given(params, "label"))); w.secret = given(params, "passphrase"); .Ok("{\"id\":\"A1\",\"mnemonic\":\"$TWELVE\"}") }
+                "master_unlock" => if given(params, "passphrase") == w.secret { .Ok("true") } else { bad }
+                "working_list" => .Ok("[{\"subkey_fingerprint\":\"FF\",\"purpose\":\"sign\",\"status\":\"active\",\"expires_at\":\"\"}]")
+                "space_mine" => .Ok("[${std.text.join([("{\"sid\":\"$i\",\"name\":${std.json.encode(n)},\"services\":[\"hero_proc\"]}") for (i, n) in w.spaces], ",")}]")
+                "space_services" => .Ok("[\"hero_proc\"]")
+                "space_make" => { w.n += 1; let n = given(params, "name"); w.spaces.push(("${w.n}", n.clone())); .Ok("{\"sid\":\"${w.n}\",\"name\":${std.json.encode(n)}}") }
+                "space_drop" => { let id = given(params, "sid"); w.spaces.retain { s => s.0 != id }; .Ok("true") }
+                "session_begin" => .Ok("{\"sid\":\"s1\"}")
+                _ => .Ok("true")
+            }
+        }
+    }
+}
+
+/// Answers what the screens ask, until they have no question left. Every stream is noted.
+priv fn turn(mut a: happ_draw.App, mind: view std.sync.Mutex<Mind>, mut streams: Vec<str>) needs { Router, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..30 {
+        let _ = a.tick(1798727400000)
+        let asked = false
+        for w in move std.mem.take(mut a.rt.want) {
+            match w {
+                .Call { id, domain, method, params, .. } => { asked = true; a.reply(id, wrap(if domain == "start" { .Ok("{\"what\":\"ready\"}") } else { answer_here(mind, domain, method, params) })) }
+                .Follow { id, args, .. } => { asked = true; a.stream_open(id); streams.push(args.clone()) }
+                _ => {}
+            }
+        }
+        if !asked { break }
+    }
+    a.renew()
+}
+
+/// All that is written on the screen now.
+priv fn page(a: happ_draw.App) -> str {
+    let out = ""
+    for i in 1..a.rt.nodes.len() { for n in ["pos", "label", "title", "sub", "effect"] { let t = a.rt.text(i, n); if t != "" { out.push(t); out.push("\n") } } }
+    out
+}
+
+/// Ticks the box with these words.
+priv fn tick_box(mut a: happ_draw.App, label: str) {
+    for i in 1..a.rt.nodes.len() {
+        if a.rt.text(i, "label") != label && a.rt.text(i, "pos") != label { continue }
+        let act = a.rt.does(i, "@value")
+        if act > 0 { a.rt.deed(.Value { act, v: "true" }); return }
+    }
+}
+
+test "somebody new makes a key, a Hero and a space, signs out and in again" {
+    let world = std.sync.Mutex.new<World>(World {})
+    let mind = std.sync.Mutex.new<Mind>(Mind { here: Here { home: "/h", root: "/h/hero", kept: "/kept", router: "", proc: "" } })
+    walk(world, mind)
+    let w = std.sync.Mutex.into_inner(move world)
+    assert !w.asked.contains("hero_ledger.identity_hero_add")
+    let _ = std.sync.Mutex.into_inner(move mind)
+}
+
+priv fn walk(world: view std.sync.Mutex<World>, mind: view std.sync.Mutex<Mind>) {
+    let streams: Vec<str> = []
+    let a = happ_draw.App.new_themed(shell(), "main", 1798727400000, false, look(false))
+    std.sync.Atomic.store(a.width, 1180u32, .Relaxed)
+    std.sync.Atomic.store(a.height, 780u32, .Relaxed)
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Router.Town(world) } {
+        turn(mut a, mind, mut streams)
+        assert page(a).contains("Welcome to Freeflow")
+        press(mut a, "I am new here"); turn(mut a, mind, mut streams)
+        write(mut a, "Your name", "Ann"); write(mut a, "Password", GOOD); write(mut a, "Password again", GOOD); turn(mut a, mind, mut streams)
+        press(mut a, "Make my key"); turn(mut a, mind, mut streams)
+        // The words, and nobody is signed in before they say that they have them.
+        assert page(a).contains("twelve") && page(a).contains("seven") && mind.with({ m => m.who is .None })
+        press(mut a, "Go on"); turn(mut a, mind, mut streams)
+        assert mind.with({ m => m.who is .None })
+        tick_box(mut a, "I wrote them down, and keep them where nobody else looks"); turn(mut a, mind, mut streams)
+        press(mut a, "Go on"); turn(mut a, mind, mut streams)
+        a.forget(); turn(mut a, mind, mut streams)
+        assert page(a).contains("No Heroes yet") && page(a).contains("Ann") && !page(a).contains("twelve")
+        // Nothing was added by itself. The one on this computer is, when it is pressed.
+        press(mut a, "Add a Hero"); turn(mut a, mind, mut streams)
+        press(mut a, "This computer"); turn(mut a, mind, mut streams)
+        assert page(a).contains("New space") && page(a).contains("This computer")
+        press(mut a, "New space"); turn(mut a, mind, mut streams)
+        write(mut a, "Name", "House"); turn(mut a, mind, mut streams)
+        press(mut a, "Make the space"); turn(mut a, mind, mut streams)
+        assert streams.len() == 1 && word_of(streams[0], "sid") == "s1" && word_of(streams[0], "hero") == HERE_KEY
+        a.rt.browse("main"); turn(mut a, mind, mut streams)
+        assert page(a).contains("House")
+        // Gone at once, from the list too.
+        press(mut a, "More about House"); turn(mut a, mind, mut streams)
+        press(mut a, "Delete"); turn(mut a, mind, mut streams)
+        assert page(a).contains("Delete House?")
+        press(mut a, "Delete"); turn(mut a, mind, mut streams)
+        assert !page(a).contains("House")
+        // Out, and in with the password only.
+        press(mut a, "More"); turn(mut a, mind, mut streams)
+        press(mut a, "Sign out"); turn(mut a, mind, mut streams)
+        a.forget(); turn(mut a, mind, mut streams)
+        assert page(a).contains("Type your password to go on.") && !page(a).contains("New space")
+        write(mut a, "Password", "another one"); turn(mut a, mind, mut streams); press(mut a, "Sign in"); turn(mut a, mind, mut streams)
+        assert page(a).contains("That is not your password")
+        write(mut a, "Password", GOOD); turn(mut a, mind, mut streams)
+        press(mut a, "Sign in"); turn(mut a, mind, mut streams)
+        assert page(a).contains("This computer") && page(a).contains("New space")
+        press(mut a, "More about This computer"); turn(mut a, mind, mut streams)
+        press(mut a, "Remove from the list"); turn(mut a, mind, mut streams)
+        press(mut a, "Remove"); turn(mut a, mind, mut streams)
+        assert page(a).contains("No Heroes yet")
+        // What is kept has no password and no words, and nothing went to a ledger.
+        let kept = std.sys.Fs.read_text("/kept/kept.json") ?? "nothing"
+        assert kept.contains("fa1") && !kept.contains(GOOD) && !kept.contains("twelve")
+    }
+}
