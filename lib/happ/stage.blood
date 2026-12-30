@@ -1,0 +1,343 @@
+/// Many happs as one picture: the tree of components of a view. Each runs by itself; what they say and take has ids that never collide.
+namespace happ
+
+/// One component that runs on a stage.
+pub struct Piece {
+    pub id: str
+    pub place: str = ""
+    /// The form that was asked for, "" for the one that fits.
+    pub form: str = ""
+    pub title: str = ""
+    pub rt: Rt
+    /// The components that stand in this one, in order.
+    pub inside: Vec<str> = []
+    /// The names of the forms that it says it has.
+    pub forms: Vec<str> = []
+    /// Why it cannot be shown, "" when it can. It stands in its place as one line.
+    pub why: str = ""
+    priv shapes: Vec<Form> = []
+    priv salt: u64 = 0
+    /// What it showed last, and whether it shows something else now.
+    priv pic: Picture = Picture.new()
+    priv old: bool = true
+    priv shown: bool = false
+}
+
+/// A call or stream that is under way: its number outside, whose it is, and its number there.
+priv struct Route { id: u64, piece: str, own: u64, action: bool = false, stream: bool = false }
+
+pub struct Stage {
+    pub pieces: Vec<Piece> = []
+    pub top: str = ""
+    pub now: i64 = 0
+    /// What every component is told as `ui.session`.
+    pub session: str = ""
+    pub offset: i64 = 0
+    pub dark: bool = true
+    /// How large the window is.
+    pub wide: i64 = 1240
+    pub tall: i64 = 820
+    priv next: u64 = 1
+    priv routes: Vec<Route> = []
+    /// Streams of components that are gone.
+    priv leaves: Vec<(str, Want)> = []
+    /// Which component stands in each `Inside`, by its key, and how large that is.
+    priv seats: Map<u64, str> = Map.new()
+    priv sizes: Map<u64, (u64, u64)> = Map.new()
+    priv notices: Vec<Notice> = []
+    /// Something else than a component changed.
+    priv moved: bool = true
+}
+
+pub fn Stage.new(now: i64) -> Stage { Stage { now } }
+
+/// Of the stage itself: its notices, and the line where a component is missing.
+priv const OWN_SALT: u64 = 0x5b1e0d9c3a7f4826
+
+priv fn Stage.find(s: Stage, id: str) -> Option<u64> { for i in 0..s.pieces.len() { if s.pieces[i].id == id { return .Some(i) } }; .None }
+
+/// Puts a component on the stage, or another one in its place. `state`: as `Stage.state` gave it, an address (`jobs?phase=failed`), or "" as it begins.
+pub fn Stage.put(mut s: Stage, id: str, move f: Folder, service: str, state: str, place: str, form: str) {
+    let about = f.about.clone()
+    let shows = false
+    for d in f.prog.defs { if d.is_view { shows = true } }
+    let rt = Rt.new(move f.prog, about.entry, s.now)
+    rt.service = service.clone()
+    if state != "" { rt.restore(state) }
+    let names = [x.name.clone() for x in about.forms]
+    s.seat(Piece { id: id.clone(), place: place.clone(), form: form.clone(), title: if about.title == "" { about.name.clone() } else { about.title.clone() }, rt: move rt, forms: names, shapes: about.forms.clone(), why: if shows { "" } else { "This component has no page to show" } })
+}
+
+/// One that cannot be shown: its place says why.
+pub fn Stage.missing(mut s: Stage, id: str, why: str, place: str, form: str) {
+    s.seat(Piece { id: id.clone(), place: place.clone(), form: form.clone(), rt: Rt.new(Prog.new(), "", s.now), why: if why == "" { "This component is not here" } else { why.clone() } })
+}
+
+priv fn Stage.seat(mut s: Stage, move p: Piece) {
+    p.salt = mix_text(0x57a6e, p.id)
+    p.rt.now = s.now
+    p.rt.wide = s.wide
+    p.rt.tall = s.tall
+    if s.find(p.id) is .Some(i) {
+        s.let_go(i)
+        p.inside = s.pieces[i].inside.clone()
+        p.rt.wide = s.pieces[i].rt.wide
+        p.rt.tall = s.pieces[i].rt.tall
+        s.pieces[i] = move p
+    } else { s.pieces.push(move p) }
+    s.moved = true
+}
+
+/// Nobody waits any more for what a component asked, and its streams end.
+priv fn Stage.let_go(mut s: Stage, i: u64) {
+    let id = s.pieces[i].id.clone()
+    for r in s.routes { if r.piece == id && r.stream { s.leaves.push((id.clone(), .Leave { id: r.id })) } }
+    s.routes.retain { r => r.piece != id }
+}
+
+/// Who stands in whom, in order. `top` is the view.
+pub fn Stage.tree(mut s: Stage, top: str, inside: Map<str, Vec<str>>) {
+    s.top = top.clone()
+    for i in 0..s.pieces.len() { s.pieces[i].inside = inside.lookup_str(s.pieces[i].id).unwrap_or([]) }
+    s.moved = true
+}
+
+/// Another place or form for a component, in the words of the layout around it.
+pub fn Stage.place(mut s: Stage, id: str, place: str, form: str) {
+    let .Some(i) = s.find(id) else { return }
+    s.pieces[i].place = place.clone()
+    s.pieces[i].form = form.clone()
+    s.moved = true
+}
+
+pub fn Stage.drop(mut s: Stage, id: str) {
+    let .Some(i) = s.find(id) else { return }
+    s.let_go(i)
+    let _ = try s.pieces.remove(i)
+    s.moved = true
+}
+
+/// The form that a component has in its place: the one asked for, or the first that fits.
+priv fn Piece.shape(p: Piece) -> str {
+    if p.form != "" { return p.form.clone() }
+    let (w, h) = (p.rt.wide.to_u64(), p.rt.tall.to_u64())
+    for f in p.shapes { if in_range(w, f.width) && in_range(h, f.height) { return f.name.clone() } }
+    "page"
+}
+
+priv fn in_range(x: u64, r: (u64, u64)) -> bool { let (from, to) = r; x >= from && (to == 0 || x <= to) }
+
+/// Tells each component where it is, and draws those anew where something changed.
+priv fn Stage.settle(mut s: Stage) {
+    for i in 0..s.pieces.len() {
+        if s.moved {
+            let within: Vec<Within> = []
+            for id in s.pieces[i].inside {
+                if s.find(id) is .Some(k) { within.push(Within { id: id.clone(), place: s.pieces[k].place.clone(), form: s.pieces[k].shape(), title: s.pieces[k].title.clone(), forms: s.pieces[k].forms.clone() }) }
+                else { within.push(Within { id: id.clone() }) }
+            }
+            if s.pieces[i].rt.within != within { s.pieces[i].rt.within = move within; s.pieces[i].rt.dirty = true }
+        }
+        let form = s.pieces[i].shape()
+        if s.pieces[i].rt.form != form { s.pieces[i].rt.form = form; s.pieces[i].rt.dirty = true }
+        if s.pieces[i].rt.session != s.session || s.pieces[i].rt.component != s.pieces[i].id || s.pieces[i].rt.offset != s.offset || s.pieces[i].rt.dark != s.dark {
+            s.pieces[i].rt.session = s.session.clone()
+            s.pieces[i].rt.component = s.pieces[i].id.clone()
+            s.pieces[i].rt.offset = s.offset
+            s.pieces[i].rt.dark = s.dark
+            s.pieces[i].rt.dirty = true
+        }
+        // Light and dark are of the window, which nobody asks from here.
+        s.pieces[i].rt.shade = .None
+        if s.pieces[i].rt.dirty && s.pieces[i].why == "" { s.pieces[i].rt.expand(); s.pieces[i].old = true }
+        s.pieces[i].rt.dirty = false
+    }
+}
+
+/// The component that an action, a node or a notice is of.
+priv fn Stage.whose(s: Stage, d: Deed) -> Option<u64> {
+    let k = d.about()
+    if k == 0 { return if d is .Size { .. } { s.find(s.top) } else { .None } }
+    if d is .Size { .. } { return if s.seats.lookup(k) is .Some(id) { s.find(id) } else { .None } }
+    for i in 0..s.pieces.len() {
+        let own = salted(k, s.pieces[i].salt)
+        let has = match d {
+            .Menu { .. } => s.pieces[i].rt.mem_of.contains(own)
+            .Dismiss { .. } => { let any = false; for n in s.pieces[i].rt.notices { if n.id == own { any = true } }; any }
+            .Keys { .. } | .Roll { .. } | .Fits { .. } => { let any = false; for t in s.pieces[i].rt.terms { if t.key == own { any = true } }; any }
+            _ => s.pieces[i].rt.acts.contains(own)
+        }
+        if has { return .Some(i) }
+    }
+    .None
+}
+
+/// Does what a person did. Gives the component that it was in, `.None` when that is gone or it was in none.
+pub fn Stage.deed(mut s: Stage, d: Deed) -> Option<str> {
+    s.settle()
+    if d is .Shut { for i in 0..s.pieces.len() { s.pieces[i].rt.deed(.Shut) }; return .None }
+    if d is .Dismiss { id } { let own = salted(id, OWN_SALT); let n = s.notices.len(); s.notices.retain { x => x.id != own }; if s.notices.len() < n { s.moved = true; return .None } }
+    if d is .Size { key, w, h } { if key == 0 { s.wide = w.to_i64(); s.tall = h.to_i64() } else { s.sizes.insert(key, (w, h)) } }
+    let .Some(i) = s.whose(d) else { return .None }
+    // A menu is open in one component at a time.
+    if d is .Menu { .. } { for k in 0..s.pieces.len() { if k != i { s.pieces[k].rt.deed(.Shut) } } }
+    let form = s.pieces[i].shape()
+    s.pieces[i].rt.deed(d.salted(s.pieces[i].salt))
+    // What stands around a component is told its form.
+    if s.pieces[i].shape() != form { s.moved = true }
+    .Some(s.pieces[i].id.clone())
+}
+
+/// What was done, in a few words: "Save". Ask before it is done.
+pub fn Stage.words(s: Stage, d: Deed) -> str { if s.whose(d) is .Some(i) { s.pieces[i].rt.words_of(d.salted(s.pieces[i].salt)) } else { "" } }
+
+/// The page and the states of a component as JSON, without what services answered and without secrets. "" for one that is not here.
+pub fn Stage.state(mut s: Stage, id: str) -> str {
+    let .Some(i) = s.find(id) else { return "" }
+    if s.pieces[i].why != "" { return "" }
+    s.settle()
+    s.pieces[i].rt.state()
+}
+
+/// Goes to another state, without asking everything again.
+pub fn Stage.restore(mut s: Stage, id: str, state: str) { if s.find(id) is .Some(i) { s.pieces[i].rt.restore(state) } }
+
+/// What the components ask of the program around, each with its component.
+pub fn Stage.wants(mut s: Stage) -> Vec<(str, Want)> {
+    // Only what is drawn asks.
+    s.settle()
+    let out: Vec<(str, Want)> = std.mem.take(mut s.leaves)
+    for i in 0..s.pieces.len() {
+        let (piece, salt) = (s.pieces[i].id.clone(), s.pieces[i].salt)
+        for w in move std.mem.take(mut s.pieces[i].rt.want) {
+            let x: Want = match w {
+                .Call { id, service, domain, method, params } => {
+                    s.next += 1
+                    s.routes.push(Route { id: s.next, piece: piece.clone(), own: id, action: s.pieces[i].rt.by_action(id) })
+                    .Call { id: s.next, service: service.clone(), domain: domain.clone(), method: method.clone(), params: params.clone() }
+                }
+                .Follow { id, service, domain, args } => {
+                    s.next += 1
+                    s.routes.push(Route { id: s.next, piece: piece.clone(), own: id, stream: true })
+                    .Follow { id: s.next, service: service.clone(), domain: domain.clone(), args: args.clone() }
+                }
+                .Leave { id } => {
+                    let gone: u64 = 0
+                    for r in s.routes { if r.piece == piece && r.own == id && r.stream { gone = r.id } }
+                    if gone == 0 { continue }
+                    s.routes.retain { r => r.id != gone }
+                    .Leave { id: gone }
+                }
+                .Paste { key } => .Paste { key: salted(key, salt) }
+                .Read { act, path } => .Read { act: salted(act, salt), path: path.clone() }
+                _ => w.clone()
+            }
+            out.push((piece.clone(), move x))
+        }
+    }
+    move out
+}
+
+/// The route with this number, and where it goes.
+priv fn Stage.route(s: Stage, id: u64) -> Option<(u64, u64, u64)> {
+    for k in 0..s.routes.len() { if s.routes[k].id == id { let i = s.find(s.routes[k].piece)?; return .Some((k, i, s.routes[k].own)) } }
+    .None
+}
+
+/// The answer to a call: its JSON-RPC body, or why there is none.
+pub fn Stage.reply(mut s: Stage, id: u64, body: std.Result<str, str>) {
+    let .Some((k, i, own)) = s.route(id) else { return }
+    let _ = try s.routes.remove(k)
+    s.pieces[i].rt.reply(own, body)
+}
+
+/// One event of a stream.
+pub fn Stage.heard(mut s: Stage, id: u64, event: str, data: str) { if s.route(id) is .Some((_, i, own)) { s.pieces[i].rt.heard(own, event, data) } }
+
+pub fn Stage.stream_open(mut s: Stage, id: u64) { if s.route(id) is .Some((_, i, own)) { s.pieces[i].rt.stream_open(own) } }
+
+/// A stream ended: by itself (`why` is "") or with an error. The component opens it again when it needs it.
+pub fn Stage.stream_end(mut s: Stage, id: u64, why: str) {
+    let .Some((k, i, own)) = s.route(id) else { return }
+    let _ = try s.routes.remove(k)
+    s.pieces[i].rt.stream_end(own, why)
+}
+
+/// Lets the time pass. True when there is another picture.
+pub fn Stage.tick(mut s: Stage, now: i64) -> bool {
+    s.now = now
+    for i in 0..s.pieces.len() { if s.pieces[i].why == "" { let _ = s.pieces[i].rt.tick(now) } }
+    let n = s.notices.len()
+    s.notices.retain { x => x.until == 0 || x.until > now }
+    if s.notices.len() < n { s.moved = true }
+    s.dirty()
+}
+
+/// Whether something changed since the last picture.
+pub fn Stage.dirty(s: Stage) -> bool {
+    if s.moved { return true }
+    for p in s.pieces { if p.old && p.shown || p.rt.dirty { return true } }
+    false
+}
+
+/// Everything as one picture: each component in the `Inside` that names it.
+pub fn Stage.picture(mut s: Stage) -> Picture {
+    s.settle()
+    s.seats.clear()
+    let j = Joint { pic: Picture { offset: s.offset, ..Picture.new() } }
+    let shown: Vec<str> = []
+    let again = false
+    if s.find(s.top) is .Some(i) { shown.push(s.top.clone()); s.fill(mut j, 1, i) } else { j.pic.say(1, OWN_SALT, "There is nothing in this view"); j.of.push(0) }
+    let at: u64 = 2
+    while at < j.pic.nodes.len() {
+        let i = at
+        at += 1
+        if j.pic.nodes[i].el != .Inside || j.of[i] == 0 { continue }
+        let id = j.pic.text(i, "pos")
+        let key = j.pic.nodes[i].key
+        let around = j.of[i] - 1
+        if !s.pieces[around].inside.contains(id) || s.find(id) is .None { s.line(mut j, i, "“$id” is not here"); continue }
+        // One component runs once, so it stands in one place.
+        if shown.contains(id) { s.line(mut j, i, "“$id” stands somewhere else already"); continue }
+        shown.push(id.clone())
+        s.seats.insert(key, id.clone())
+        let k = s.find(id) ?? 0
+        if s.sizes.lookup(key) is .Some((w, h)) {
+            let form = s.pieces[k].shape()
+            s.pieces[k].rt.size(w.to_i64(), h.to_i64())
+            if s.pieces[k].shape() != form { again = true }
+            if s.pieces[k].rt.dirty { s.settle() }
+        }
+        s.fill(mut j, i, k)
+    }
+    for x in s.notices { j.pic.notices.push(Said { id: salted(x.id, OWN_SALT), text: x.text.clone(), tone: x.tone.clone() }) }
+    for i in 0..s.pieces.len() { s.pieces[i].shown = shown.contains(s.pieces[i].id) }
+    // One got another form with its place: what is around it is told in the next picture.
+    s.moved = again
+    let p = std.mem.replace(mut j.pic, Picture {})
+    p.seal()
+    move p
+}
+
+priv fn Stage.line(s: Stage, mut j: Joint, up: u64, why: str) { let _ = s.now; j.pic.say(up, mix(j.pic.nodes[up].key, 3), why); j.of.push(0) }
+
+/// The component, or the line that says why it is not there.
+priv fn Stage.fill(mut s: Stage, mut j: Joint, up: u64, i: u64) {
+    if s.pieces[i].why != "" { s.pieces[i].old = false; s.line(mut j, up, s.pieces[i].why); return }
+    if s.pieces[i].old { s.pieces[i].pic = s.pieces[i].rt.picture(); s.pieces[i].old = false }
+    j.put(up, s.pieces[i].pic, i + 1, s.pieces[i].salt)
+}
+
+/// Whether the call `id` came from an action, and not from a query.
+pub fn Stage.by_action(s: Stage, id: u64) -> bool { for r in s.routes { if r.id == id { return r.action } }; false }
+
+/// A notice in the window, as `toast` in a happ gives.
+pub fn Stage.notify(mut s: Stage, text: str, tone: str) {
+    let bad = tone == "danger" || tone == "error"
+    let until: i64 = if bad { 0 } else { s.now + 5000 }
+    s.moved = true
+    for i in 0..s.notices.len() { if s.notices[i].text == text { s.notices[i].until = until; return } }
+    s.next += 1
+    s.notices.push(Notice { id: s.next, text: text.clone(), tone: tone.clone(), until })
+    while s.notices.len() > 3 { let _ = try s.notices.remove(0) }
+}

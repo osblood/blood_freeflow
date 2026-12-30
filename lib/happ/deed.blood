@@ -1,0 +1,235 @@
+/// What a person did, as the engine takes it. A window hands these out, and an `Rt` or a `Stage` does them.
+namespace happ
+
+@derive(Eq)
+pub enum Deed {
+    /// A press, or something else that happened, with what it brings: names, and values as JSON.
+    Do { act: u64, given: Vec<(str, str)> }
+    /// A control has another value, as JSON, or a row was picked.
+    Value { act: u64, v: str }
+    /// A text as it is after a key. `nr` comes back in the picture that has it. `hush`: a password, with a dot for each letter that was there.
+    Text { act: u64, text: str, nr: u64, hush: bool }
+    /// The menu of a node opens or shuts.
+    Menu { key: u64, open: bool }
+    /// All menus shut.
+    Shut
+    /// A notice was taken away.
+    Dismiss { id: u64 }
+    /// How large the place of a component is, in points. `key`: its `Inside`, 0 for the whole window.
+    Size { key: u64, w: u64, h: u64 }
+    /// Bytes for a terminal, rows up into its past, and how many columns and rows fit.
+    Keys { key: u64, bytes: Vec<u8> }
+    Roll { key: u64, by: i64 }
+    Fits { key: u64, cols: u64, rows: u64 }
+    /// A file that a happ asked for: what is in it, or why it cannot be read.
+    File { act: u64, path: str, body: std.Result<Vec<u8>, str> }
+}
+
+/// JSON, with `do` as the word for what it is.
+pub fn Deed.encode(d: Deed) -> str {
+    match d {
+        .Do { act, given } => {
+            let all: Vec<str> = []
+            for (n, v) in given { all.push("[${in_json(n)},${in_json(v)}]") }
+            "{\"do\":\"press\",\"act\":\"${key_text(act)}\",\"given\":[${std.text.join(all, ",")}]}"
+        }
+        .Value { act, v } => "{\"do\":\"value\",\"act\":\"${key_text(act)}\",\"v\":${in_json(v)}}"
+        .Text { act, text, nr, hush } => "{\"do\":\"text\",\"act\":\"${key_text(act)}\",\"text\":${in_json(text)},\"nr\":$nr,\"hush\":$hush}"
+        .Menu { key, open } => "{\"do\":\"menu\",\"key\":\"${key_text(key)}\",\"open\":$open}"
+        .Shut => "{\"do\":\"shut\"}"
+        .Dismiss { id } => "{\"do\":\"dismiss\",\"id\":\"${key_text(id)}\"}"
+        .Size { key, w, h } => "{\"do\":\"size\",\"key\":\"${key_text(key)}\",\"w\":$w,\"h\":$h}"
+        .Keys { key, bytes } => "{\"do\":\"keys\",\"key\":\"${key_text(key)}\",\"bytes\":\"${std.enc.base64_str(bytes, .Standard)}\"}"
+        .Roll { key, by } => "{\"do\":\"roll\",\"key\":\"${key_text(key)}\",\"by\":$by}"
+        .Fits { key, cols, rows } => "{\"do\":\"fits\",\"key\":\"${key_text(key)}\",\"w\":$cols,\"h\":$rows}"
+        .File { act, path, body } => {
+            let what = match body { .Ok(b) => "\"bytes\":\"${std.enc.base64_str(b, .Standard)}\"", .Err(why) => "\"why\":${in_json(why)}" }
+            "{\"do\":\"file\",\"act\":\"${key_text(act)}\",\"path\":${in_json(path)},$what}"
+        }
+    }
+}
+
+pub fn Deed.decode(s: str) -> Deed fails { std.Malformed } {
+    let p = Picture {}
+    let v = p.h.parse(mut p.syms, s) ?? { fail std.Malformed { at: 0 } }
+    let (act, key) = (key_read(p.word(v, "act")), key_read(p.word(v, "key")))
+    let (w, h) = (int(p.h.field(v, p.syms.find_id("w"))), int(p.h.field(v, p.syms.find_id("h"))))
+    let (wide, high) = (std.num.clamp(w, 0i64, 100000i64).to_u64(), std.num.clamp(h, 0i64, 100000i64).to_u64())
+    let open = truthy(p.h.field(v, p.syms.find_id("open")))
+    match p.word(v, "do") {
+        "press" => {
+            let l = p.h.field(v, p.syms.find_id("given"))
+            let given: Vec<(str, str)> = []
+            for i in 0..p.h.span(l).n { let x = p.h.at(l, i); given.push((p.show(p.h.at(x, 0)), p.show(p.h.at(x, 1)))) }
+            .Do { act, given }
+        }
+        "value" => .Value { act, v: p.word(v, "v") }
+        "text" => .Text { act, text: p.word(v, "text"), nr: std.num.max(0i64, int(p.h.field(v, p.syms.find_id("nr")))).to_u64(), hush: truthy(p.h.field(v, p.syms.find_id("hush"))) }
+        "menu" => .Menu { key, open }
+        "shut" => .Shut
+        "dismiss" => .Dismiss { id: key_read(p.word(v, "id")) }
+        "size" => .Size { key, w: wide, h: high }
+        "keys" => .Keys { key, bytes: std.enc.base64_decode_vec(std.bytes.of_str(p.word(v, "bytes")), .Standard)? }
+        "roll" => .Roll { key, by: int(p.h.field(v, p.syms.find_id("by"))) }
+        "fits" => .Fits { key, cols: wide, rows: high }
+        "file" => {
+            let why = p.h.field(v, p.syms.find_id("why"))
+            .File { act, path: p.word(v, "path"), body: if why is .Str(_) { .Err(p.show(why)) } else { .Ok(std.enc.base64_decode_vec(std.bytes.of_str(p.word(v, "bytes")), .Standard)?) } }
+        }
+        _ => fail std.Malformed { at: 0 }
+    }
+}
+
+/// Whether it is a step of a session. Typing, scrolling, sizes and open menus are not.
+pub fn Deed.is_step(d: Deed) -> bool { match d { .Do { .. } | .Value { .. } | .File { .. } => true, _ => false } }
+
+/// Whether it is a text on its way, or keys for a terminal.
+pub fn Deed.is_typing(d: Deed) -> bool { match d { .Text { .. } | .Keys { .. } => true, _ => false } }
+
+/// The action, the node or the notice that it is about, 0 for all.
+pub fn Deed.about(d: Deed) -> u64 {
+    match d {
+        .Do { act, .. } | .Value { act, .. } | .Text { act, .. } | .File { act, .. } => act
+        .Menu { key, .. } | .Size { key, .. } | .Keys { key, .. } | .Roll { key, .. } | .Fits { key, .. } => key
+        .Dismiss { id } => id
+        .Shut => 0
+    }
+}
+
+/// The same for the picture that this one was put into another with this salt, and back.
+pub fn Deed.salted(d: Deed, salt: u64) -> Deed {
+    match d {
+        .Do { act, given } => .Do { act: salted(act, salt), given: given.clone() }
+        .Value { act, v } => .Value { act: salted(act, salt), v: v.clone() }
+        .Text { act, text, nr, hush } => .Text { act: salted(act, salt), text: text.clone(), nr, hush }
+        .Menu { key, open } => .Menu { key: salted(key, salt), open }
+        .Shut => .Shut
+        .Dismiss { id } => .Dismiss { id: salted(id, salt) }
+        .Size { key, w, h } => .Size { key: salted(key, salt), w, h }
+        .Keys { key, bytes } => .Keys { key: salted(key, salt), bytes: bytes.clone() }
+        .Roll { key, by } => .Roll { key: salted(key, salt), by }
+        .Fits { key, cols, rows } => .Fits { key: salted(key, salt), cols, rows }
+        .File { act, path, body } => .File { act: salted(act, salt), path: path.clone(), body: body.clone() }
+    }
+}
+
+/// Does what a person did. What it changes shows at the next `expand`.
+pub fn Rt.deed(mut rt: Rt, d: Deed) {
+    match d {
+        .Do { act, given } => {
+            let all: Vec<(u64, Val)> = []
+            for (n, v) in given { let x = rt.h.parse(mut rt.p.syms, v) ?? Val.Nil; all.push((rt.p.syms.id(n), x)) }
+            // Enter in a field of dots brings no text: the password is here.
+            if all.len() == 0 && rt.hushed(act, "@enter") is .Some(s) { let v = rt.str(s); rt.fire_value(act, v); return }
+            rt.fire(act, all)
+        }
+        .Value { act, v } => { let x = rt.h.parse(mut rt.p.syms, v) ?? Val.Nil; rt.fire_value(act, x) }
+        .Text { act, text, nr, hush } => {
+            let s = if hush { unmask(rt.hushed(act, "") ?? "", text) } else { text.clone() }
+            let v = rt.str(s)
+            rt.fire_value(act, v)
+            if nr > 0 { if rt.typed.len() > 200 { rt.typed.clear() }; rt.typed.insert(act, nr) }
+            // It is told that the text is here, also when nothing came of it.
+            rt.dirty = true
+        }
+        .Menu { key, open } => {
+            for i in 0..rt.mems.len() { rt.mems[i].open = false }
+            let m = rt.memory(key)
+            rt.mems[m].open = open
+            rt.dirty = true
+        }
+        .Shut => for i in 0..rt.mems.len() { if rt.mems[i].open { rt.mems[i].open = false; rt.dirty = true } }
+        .Dismiss { id } => { rt.notices.retain { x => x.id != id }; rt.dirty = true }
+        .Size { w, h, .. } => rt.size(w.to_i64(), h.to_i64())
+        .Keys { key, bytes } => rt.term_types(key, bytes.clone())
+        .Roll { key, by } => rt.term_rolls(key, by)
+        .Fits { key, cols, rows } => rt.term_fits(key, cols, rows)
+        .File { act, path, body } => rt.picked(act, path, body)
+    }
+}
+
+/// How much room the happ has: `ui.width` and `ui.height`.
+pub fn Rt.size(mut rt: Rt, w: i64, h: i64) { if rt.wide != w || rt.tall != h { rt.wide = w; rt.tall = h; rt.dirty = true } }
+
+/// What stands in the password field with this action. `name`: which one of its actions, "" for what it writes.
+priv fn Rt.hushed(rt: Rt, act: u64, name: str) -> Option<str> {
+    for i in 1..rt.nodes.len() {
+        if rt.nodes[i].el != .TextInput || rt.text(i, "type") != "password" { continue }
+        if (if name == "" { rt.change_of(i) } else { rt.does(i, name) }) != act { continue }
+        // The states may be newer than what is drawn.
+        if rt.acts.lookup(rt.change_of(i)) is .Some(.Write { lens, .. }) { if lens > 0 { return .Some(rt.show(rt.through(lens))) } }
+        return .Some(rt.text(i, "value"))
+    }
+    .None
+}
+
+/// What this does, in a few words, for who reads it later: `Save`, `State: running`.
+pub fn Rt.words_of(rt: Rt, d: Deed) -> str {
+    let act = match d { .Do { act, .. } | .Value { act, .. } | .File { act, .. } => act, _ => return "" }
+    for x in rt.notices { if rt.toast_act(x.id) == act { return x.label.clone() } }
+    let at: u64 = 0
+    for i in 1..rt.nodes.len() {
+        let s = rt.nodes[i].props
+        for k in s.at..s.at + s.n { if rt.props[k].val is .Action(a) { if a == act && at == 0 { at = i } } }
+    }
+    if at == 0 { for c in rt.commands { if c.act == act { return if c.label == "" { c.keys.clone() } else { c.label.clone() } } }; return "" }
+    let name = short(rt.name_of(at))
+    let given = if d is .Value { v, .. } { let s = rt.said(at, v); if s != "" && rt.nodes[at].el == .TextInput && rt.text(at, "type") == "password" { "" } else { s } } else { "" }
+    if d is .File { path, .. } { let p = path.split("/"); return "${if name == "" { "File" } else { name }}: ${short(p[p.len() - 1])}" }
+    if given == "" { return name }
+    if name == "" || rt.nodes[at].el == .Row { return short(given) }
+    "$name: ${short(given)}"
+}
+
+/// A value as its control calls it.
+priv fn Rt.said(rt: Rt, i: u64, json: str) -> str {
+    let p = Picture {}
+    let v = p.h.parse(mut p.syms, json) ?? Val.Nil
+    let s = match v { .Bool(b) => return if b { "on" } else { "off" }, .Rec(_) | .List(_) => return "", _ => p.show(v) }
+    let options = rt.get(i, "options")
+    if is_nil(options) { options = rt.get(i, "pos") }
+    let labels = rt.get(i, "labels")
+    for k in 0..(if options is .List(_) { rt.h.span(options).n } else { 0 }) {
+        let x = rt.h.at(options, k)
+        let id = if x is .Rec(_) { rt.show(rt.h.field(x, rt.names.key)) } else { rt.show(x) }
+        if id != s { continue }
+        let l = if x is .Rec(_) { rt.show(rt.h.field(x, rt.p.syms.find_id("label"))) } else { rt.show(rt.h.at(labels, k)) }
+        return if l == "" { s } else { l }
+    }
+    s
+}
+
+/// What a node is called: its own words, those in it, or those of what is around it.
+priv fn Rt.name_of(rt: Rt, i: u64) -> str {
+    for w in ["label", "pos", "title", "tip"] { let v = rt.get(i, w); if v is .Str(_) { let s = rt.show(v); if s != "" { return s } } }
+    let inner = rt.words_in(i)
+    if inner != "" { return inner }
+    let hint = rt.text(i, "placeholder")
+    if hint != "" { return hint }
+    let icon = rt.text(i, "icon")
+    if icon != "" { return icon }
+    // A field stands under its name.
+    let c = rt.nodes[i].up
+    for _ in 0..3 {
+        if c == 0 { break }
+        let f = rt.nodes[c].first
+        if rt.nodes[c].el == .Column && f > 0 && rt.nodes[f].el == .Text { return rt.text(f, "pos") }
+        c = rt.nodes[c].up
+    }
+    ""
+}
+
+priv fn Rt.words_in(rt: Rt, i: u64) -> str {
+    let out = ""
+    let c = rt.nodes[i].first
+    while c > 0 && out.len() < 60 {
+        let v = rt.get(c, "pos")
+        let s = if rt.nodes[c].el != .Icon && (v is .Str(_)) { rt.show(v) } else { "" }
+        if s == "" { s = rt.words_in(c) }
+        if s != "" { if out != "" { out.push(" ") }; out.push(s) }
+        c = rt.nodes[c].next
+    }
+    out
+}
+
+priv fn short(s: str) -> str { cut(s.replace("\n", " "), 60) }

@@ -1,0 +1,217 @@
+/// Where a happ is, as JSON: its page and its states, those of the components on it, and what its tables remember.
+/// What services answered is not in it, and no password.
+namespace happ
+
+/// A state that is larger is the content of something, and not where a person is.
+priv const LARGE: u64 = 32000
+
+/// The page and the states. `parts` and `tables` are by the keys of the engine, which stay the same as long as the happ does.
+/// In each record of states, "-" names those that are nothing, and "+" those that were left out.
+pub fn Rt.state(mut rt: Rt) -> str {
+    if rt.dirty { rt.expand() }
+    let view = rt.place.view
+    if view >= rt.p.defs.len() { return "" }
+    let own = rt.inst_of.lookup(mix(rt.serial, view + 1)) ?? rt.insts.len()
+    let states = if own < rt.insts.len() { rt.cells_text(own) } else { "{}" }
+    let parts = ""
+    for i in 0..rt.insts.len() {
+        if i == own || !rt.insts[i].live || rt.insts[i].seen != rt.gen { continue }
+        let s = rt.cells_text(i)
+        if s == "{}" { continue }
+        if parts != "" { parts.push(",") }
+        parts.push("\"${key_text(rt.insts[i].key)}\":$s")
+    }
+    let tables = ""
+    for m in rt.mems {
+        if m.seen != rt.gen { continue }
+        let s = memory_text(m)
+        if s == "" { continue }
+        if tables != "" { tables.push(",") }
+        tables.push("\"${key_text(m.key)}\":$s")
+    }
+    "{\"page\":${in_json(rt.p.syms.names[rt.p.defs[view].name])},\"states\":$states,\"parts\":{$parts},\"tables\":{$tables}}"
+}
+
+/// The states of one view or component.
+priv fn Rt.cells_text(mut rt: Rt, i: u64) -> str {
+    let d = rt.p.defs[rt.insts[i].def]
+    let out: Vec<Pair> = []
+    let (none, left): (Vec<Val>, Vec<Val>) = ([], [])
+    for k in 0..rt.insts[i].cells.len() {
+        let q = rt.p.decls[rt.p.decl_ids[d.decls.at + k]]
+        if q.kind != .State && q.kind != .Bind { continue }
+        let v = rt.insts[i].cells[k]
+        let name = rt.p.syms.names[q.name].clone()
+        // A bound state lies elsewhere, and is there.
+        if is_nil(v) { if q.kind == .State && !(rt.p.exs[q.ex] is .Lit { v: .Nil }) { none.push(rt.str(name)) }; continue }
+        let gone = false
+        for h in rt.hidden {
+            if h.def != rt.insts[i].def || h.ix != k { continue }
+            if h.path.len() == 0 { gone = true } else { v = rt.put(v, h.path, 0, .Nil) }
+        }
+        if gone || rt.is_given(v) || rt.has_secret(v) || rt.h.json(rt.p.syms, v).len() > LARGE { left.push(rt.str(name)); continue }
+        out.push(Pair { key: q.name, val: v })
+    }
+    if none.len() > 0 { let l = rt.h.list(none); out.push(rt.pair("-", l)) }
+    if left.len() > 0 { let l = rt.h.list(left); out.push(rt.pair("+", l)) }
+    let r = rt.h.rec(out)
+    rt.h.json(rt.p.syms, r)
+}
+
+/// Whether something in it is what a service answered.
+priv fn Rt.is_given(rt: Rt, v: Val) -> bool {
+    match v {
+        .List(i) => { let p = rt.h.lists[i]; if p.given && p.n > 0 { return true }; for k in p.at..p.at + p.n { if rt.is_given(rt.h.items[k]) { return true } }; false }
+        .Rec(i) => { let p = rt.h.recs[i]; if p.given && p.n > 0 { return true }; for k in p.at..p.at + p.n { if rt.is_given(rt.h.pairs[k].val) { return true } }; false }
+        .Query(_) | .Action(_) | .Stream(_) => true
+        _ => false
+    }
+}
+
+/// Whether a password that was typed stands in it, also as a part of a longer text.
+priv fn Rt.has_secret(rt: Rt, v: Val) -> bool {
+    match v {
+        .Str(_) => {
+            let s = rt.h.s(v)
+            if s == "" { return false }
+            for k in rt.secrets.keys() { let x = rt.secrets.lookup(k).unwrap_or(""); if x != "" && (s == x || x.len() >= 4 && s.contains(x)) { return true } }
+            false
+        }
+        .List(i) => { let p = rt.h.lists[i]; for k in p.at..p.at + p.n { if rt.has_secret(rt.h.items[k]) { return true } }; false }
+        .Rec(i) => { let p = rt.h.recs[i]; for k in p.at..p.at + p.n { if rt.has_secret(rt.h.pairs[k].val) { return true } }; false }
+        _ => false
+    }
+}
+
+/// Remembers which states a password is typed in, and what it is now. It stays hidden when its field is gone.
+fn Rt.hide(mut rt: Rt) {
+    for i in 1..rt.nodes.len() {
+        if rt.nodes[i].el != .TextInput || rt.text(i, "type") != "password" { continue }
+        let act = rt.change_of(i)
+        rt.secrets.insert(act, rt.text(i, "value"))
+        let .Some(.Write { lens, .. }) = rt.acts.lookup(act) else { continue }
+        if lens == 0 { continue }
+        let (def, ix) = (rt.insts[rt.lenses[lens].inst].def, rt.lenses[lens].ix)
+        let path = rt.lenses[lens].path.clone()
+        let known = false
+        for h in rt.hidden { if h.def == def && h.ix == ix && same_way(h.path, path) { known = true } }
+        if !known { rt.hidden.push(Hidden { def, ix, path }) }
+    }
+}
+
+priv fn same_way(a: Vec<Step>, b: Vec<Step>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].name != b[i].name || a[i].ix != b[i].ix { return false } }
+    true
+}
+
+/// What a control writes to, or its `on change`.
+pub fn Rt.change_of(rt: Rt, i: u64) -> u64 { for w in ["@value", "@change", "@input"] { let a = rt.does(i, w); if a > 0 { return a } }; 0 }
+
+priv fn memory_text(m: Memory) -> str {
+    let out: Vec<str> = []
+    if m.find != "" { out.push("\"find\":${in_json(m.find)}") }
+    if m.sort > 0 { out.push("\"sort\":${m.sort}") }
+    if m.down { out.push("\"down\":true") }
+    if m.page > 0 { out.push("\"page\":${m.page}") }
+    if m.filters.len() > 0 { let l: Vec<str> = []; for (c, w) in m.filters { l.push("[$c,${in_json(w)}]") }; out.push("\"filters\":[${std.text.join(l, ",")}]") }
+    if m.ticked.len() > 0 { let l: Vec<str> = []; for w in m.ticked { l.push(in_json(w)) }; out.push("\"ticked\":[${std.text.join(l, ",")}]") }
+    if m.opened.len() > 0 { let l: Vec<str> = []; for w in m.opened { l.push(in_json(w)) }; out.push("\"opened\":[${std.text.join(l, ",")}]") }
+    if out.len() == 0 { "" } else { "{${std.text.join(out, ",")}}" }
+}
+
+/// Goes to such a state, or to an address: `jobs?phase=failed`. What is known of services stays, and only what is asked in
+/// another way is asked again. States that are not in it are as they begin; those that were left out stay.
+pub fn Rt.restore(mut rt: Rt, state: str) {
+    if !state.trim().starts_with("{") { if state.trim() != "" { rt.browse(state.trim().clone()) }; return }
+    let .Some(s) = rt.h.parse(mut rt.p.syms, state) else { return }
+    let page = rt.word_of(s, "page")
+    let view = rt.p.view(page) ?? rt.place.view
+    if view >= rt.p.defs.len() { return }
+    let states = rt.part_of(s, "states")
+    let place = Place { view, args: rt.named_pairs(states), exact: true, kept: rt.names_in(states, "+") }
+    if view == rt.place.view && rt.serial > 0 {
+        rt.place = move place
+        if rt.inst_of.lookup(mix(rt.serial, view + 1)) is .Some(i) { rt.insts[i].anew = true }
+    } else {
+        // Back in the happ itself still goes to where the person was before.
+        if rt.back.len() > 0 && rt.back[rt.back.len() - 1].view == view { let _ = try rt.back.pop() }
+        rt.place = move place
+        rt.serial += 1
+    }
+    for i in 0..rt.insts.len() { if rt.insts[i].live && !rt.p.defs[rt.insts[i].def].is_view { rt.insts[i].anew = true } }
+    rt.saved.clear()
+    let parts = rt.part_of(s, "parts")
+    let p = rt.h.span(parts)
+    if parts is .Rec(_) { for k in p.at..p.at + p.n { let q = rt.h.pairs[k]; rt.saved.insert(key_read(rt.p.syms.names[q.key]), rt.h.json(rt.p.syms, q.val)) } }
+    for m in 0..rt.mems.len() { let key = rt.mems[m].key; let seen = rt.mems[m].seen; rt.mems[m] = Memory { key, seen } }
+    let tables = rt.part_of(s, "tables")
+    let p = rt.h.span(tables)
+    if tables is .Rec(_) { for k in p.at..p.at + p.n { let q = rt.h.pairs[k]; let m = rt.memory(key_read(rt.p.syms.names[q.key])); rt.remember(m, q.val) } }
+    rt.question = .None
+    rt.epoch += 1
+    rt.dirty = true
+}
+
+priv fn Rt.part_of(mut rt: Rt, v: Val, name: str) -> Val { let k = rt.p.syms.id(name); rt.h.field(v, k) }
+
+/// The states of a record, those that are nothing too.
+priv fn Rt.named_pairs(mut rt: Rt, v: Val) -> Vec<(u64, Val)> {
+    let out: Vec<(u64, Val)> = []
+    if !(v is .Rec(_)) { return out }
+    let (none, left) = (rt.p.syms.id("-"), rt.p.syms.id("+"))
+    let p = rt.h.span(v)
+    for k in p.at..p.at + p.n { let q = rt.h.pairs[k]; if q.key != none && q.key != left { out.push((q.key, q.val)) } }
+    for n in rt.names_in(v, "-") { out.push((n, .Nil)) }
+    out
+}
+
+priv fn Rt.names_in(mut rt: Rt, v: Val, name: str) -> Vec<u64> {
+    let l = rt.part_of(v, name)
+    let out: Vec<u64> = []
+    for i in 0..rt.h.span(l).n { let s = rt.show(rt.h.at(l, i)); out.push(rt.p.syms.id(s)) }
+    out
+}
+
+/// What a component that is drawn for the first time was before. It is used once.
+fn Rt.saved_of(mut rt: Rt, i: u64) -> Vec<(u64, Val)> {
+    let .Some(s) = rt.saved.remove(rt.insts[i].key) else { return [] }
+    let v = rt.h.parse(mut rt.p.syms, s) ?? Val.Nil
+    rt.named_pairs(v)
+}
+
+fn given_as(all: Vec<(u64, Val)>, name: u64) -> Option<Val> { for (n, v) in all { if n == name { return .Some(v) } }; .None }
+
+priv fn Rt.remember(mut rt: Rt, m: u64, v: Val) {
+    rt.mems[m].find = rt.word_of(v, "find")
+    rt.mems[m].sort = int(rt.part_of(v, "sort")).to_u64()
+    rt.mems[m].down = truthy(rt.part_of(v, "down"))
+    rt.mems[m].page = int(rt.part_of(v, "page")).to_u64()
+    let f = rt.part_of(v, "filters")
+    rt.mems[m].filters = []
+    for i in 0..rt.h.span(f).n { let x = rt.h.at(f, i); rt.mems[m].filters.push((int(rt.h.at(x, 0)).to_u64(), rt.show(rt.h.at(x, 1)))) }
+    let t = rt.part_of(v, "ticked")
+    rt.mems[m].ticked = [rt.show(rt.h.at(t, i)) for i in 0..rt.h.span(t).n]
+    let o = rt.part_of(v, "opened")
+    rt.mems[m].opened = [rt.show(rt.h.at(o, i)) for i in 0..rt.h.span(o).n]
+}
+
+/// The states, arguments and answers of what does not show go, also those that Back keeps.
+pub fn Rt.forget(mut rt: Rt) {
+    rt.back = []
+    rt.place.args = []
+    rt.place.kept = []
+    rt.saved.clear()
+    rt.cache.clear()
+    rt.secrets.clear()
+    rt.table_keys.clear()
+    rt.notices = []
+    for i in 0..rt.doings.len() { if !rt.doings[i].running { rt.doings[i].args = []; rt.doings[i].result = .Nil; rt.doings[i].error = .Nil; rt.doings[i].inputs = "" } }
+    let kept: Vec<Memory> = std.mem.take(mut rt.mems)
+    rt.mem_of.clear()
+    for m in move kept { if m.seen == rt.gen { rt.mem_of.insert(m.key, rt.mems.len()); rt.mems.push(move m) } }
+    // What nobody holds any more is not in the new heap. The rest goes with the views that are not drawn.
+    rt.expand()
+    rt.pack()
+    rt.expand()
+}

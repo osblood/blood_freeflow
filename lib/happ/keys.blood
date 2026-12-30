@@ -1,0 +1,27 @@
+/// Numbers of 64 bits as short texts: ids of nodes and actions, which no JSON number can hold.
+namespace happ
+
+priv const DIGITS: str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
+
+/// Eleven letters.
+pub fn key_text(k: u64) -> str {
+    let out = ""
+    let x = k
+    for _ in 0..11 { std.text.push_byte(mut out, DIGITS.byte(x & 63)); x = x >> 6u64 }
+    out
+}
+
+pub fn key_read(s: str) -> u64 {
+    if s.len() != 11 { return 0 }
+    let k: u64 = 0
+    for i in 0..11 { let d = digit(s.byte(10 - i)); if d > 63 || i == 0 && d > 15 { return 0 }; k = (k << 6u64) | d }
+    k
+}
+
+/// 64 when it is none.
+priv fn digit(b: u8) -> u64 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_u64() }
+    if b >= 65u8 && b <= 90u8 { return (b - 55u8).to_u64() }
+    if b >= 97u8 && b <= 122u8 { return (b - 61u8).to_u64() }
+    if b == 45u8 { 62 } else if b == 95u8 { 63 } else { 64 }
+}

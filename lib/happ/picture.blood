@@ -1,0 +1,550 @@
+/// What is drawn: the tree of a happ or of a whole stage, with all that its nodes say, and nothing of the program behind it.
+/// It goes as text to a window somewhere else, and after that only what changed goes.
+namespace happ
+
+/// A notice as it shows. `act`: what its button does.
+@derive(Eq)
+pub struct Said { pub id: u64, pub text: str, pub tone: str = "", pub label: str = "", pub act: u64 = 0 }
+
+pub struct Picture {
+    pub syms: Syms = Syms {}
+    pub h: Heap = Heap {}
+    /// Number 0 is nothing, number 1 the root. What is around a node stands before it.
+    pub nodes: Vec<Node> = []
+    pub props: Vec<Pair> = []
+    /// What lies over the page: drawers, dialogs, open menus.
+    pub overs: Vec<u64> = []
+    pub commands: Vec<Command> = []
+    pub notices: Vec<Said> = []
+    /// For each field that is on the screen: the number of the last text that was typed in it and is in this picture.
+    pub heard: Map<u64, u64> = Map.new()
+    /// Seconds that the clock on the wall is ahead of UTC.
+    pub offset: i64 = 0
+    /// How often something asked for the keys.
+    pub focus: u64 = 0
+    /// The picture as it is sent, "" while nobody asked for it.
+    priv sent: str = ""
+}
+
+/// An empty page.
+pub fn Picture.new() -> Picture {
+    let p = Picture {}
+    p.nodes.push(Node { name: 0, el: .None, key: 0 })
+    p.nodes.push(Node { name: p.syms.id(""), el: .Stack, key: 1 })
+    move p
+}
+
+/// One property of a node, by its name.
+pub fn Picture.get(p: Picture, node: u64, name: str) -> Val {
+    let s = p.nodes[node].props
+    for i in s.at..s.at + s.n { if p.syms.names[p.props[i].key] == name { return p.props[i].val } }
+    .Nil
+}
+
+pub fn Picture.show(p: Picture, v: Val) -> str { p.h.show(p.syms, v) }
+
+pub fn Picture.text(p: Picture, node: u64, name: str) -> str { p.show(p.get(node, name)) }
+
+/// What `name` does, 0 for nothing.
+pub fn Picture.does(p: Picture, node: u64, name: str) -> u64 { if p.get(node, name) is .Action(a) { a } else { 0 } }
+
+/// A field of a record, as text.
+pub fn Picture.word(p: Picture, rec: Val, name: str) -> str { p.show(p.h.field(rec, p.syms.find_id(name))) }
+
+/// What a control writes to, or its `on change`.
+pub fn Picture.change_of(p: Picture, i: u64) -> u64 { for w in ["@value", "@change", "@input"] { let a = p.does(i, w); if a > 0 { return a } }; 0 }
+
+/// The node with this key, 0 when there is none.
+pub fn Picture.node_of(p: Picture, key: u64) -> u64 { for i in 1..p.nodes.len() { if p.nodes[i].key == key { return i } }; 0 }
+
+/// Adds a node under `up`, 0 for one that lies over the page.
+pub fn Picture.add(mut p: Picture, up: u64, el: E, name: str, key: u64) -> u64 {
+    let i = p.nodes.len()
+    p.nodes.push(Node { name: p.syms.id(name), el, key, props: Span { at: p.props.len() }, up })
+    p.hang(up, i)
+    i
+}
+
+priv fn Picture.hang(mut p: Picture, up: u64, i: u64) {
+    if up == 0 { return }
+    if p.nodes[up].last > 0 { p.nodes[p.nodes[up].last].next = i } else { p.nodes[up].first = i }
+    p.nodes[up].last = i
+}
+
+/// Writes one property of a node.
+pub fn Picture.put(mut p: Picture, node: u64, name: str, v: Val) {
+    let key = p.syms.id(name)
+    let s = p.nodes[node].props
+    for i in s.at..s.at + s.n { if p.props[i].key == key { p.props[i].val = v; return } }
+    let at = p.props.len()
+    if s.at + s.n != at { for i in s.at..s.at + s.n { p.props.push(p.props[i]) } } else { at = s.at }
+    p.props.push(Pair { key, val: v })
+    p.nodes[node].props = Span { at, n: s.n + 1 }
+}
+
+/// One line that says why something is not there.
+pub fn Picture.say(mut p: Picture, up: u64, key: u64, why: str) {
+    let i = p.add(up, .Text, "Text", key)
+    let (text, tone) = (p.h.str(why), p.h.str("mut"))
+    p.put(i, "pos", text)
+    p.put(i, "tone", tone)
+}
+
+// ---- from one picture into another ----
+
+/// Copies what values are made of into a picture, each once. `salt` keeps the numbers of actions apart, 0 leaves them.
+priv struct Carrier { names: Vec<u64>, strs: Vec<u64>, lists: Vec<u64>, recs: Vec<u64>, salt: u64 }
+
+priv fn Carrier.new(h: Heap, syms: Syms, salt: u64) -> Carrier {
+    Carrier { names: Vec.filled<u64>(syms.names.len(), 0), strs: Vec.filled<u64>(h.strs.len(), 0), lists: Vec.filled<u64>(h.lists.len(), 0), recs: Vec.filled<u64>(h.recs.len(), 0), salt }
+}
+
+/// An id of another picture. 0 stays "nothing".
+pub fn salted(id: u64, salt: u64) -> u64 { if id == 0 { 0 } else { id ^ salt } }
+
+priv fn Carrier.name(mut c: Carrier, syms: Syms, id: u64, mut to: Picture) -> u64 {
+    if c.names[id] == 0 { c.names[id] = to.syms.id(syms.names[id]) + 1 }
+    c.names[id] - 1
+}
+
+priv fn Carrier.val(mut c: Carrier, h: Heap, syms: Syms, v: Val, mut to: Picture) -> Val {
+    match v {
+        .Str(i) => { if c.strs[i] == 0 { let _ = to.h.str(h.s(v)); c.strs[i] = to.h.strs.len() }; .Str(c.strs[i] - 1) }
+        .List(i) => {
+            if c.lists[i] == 0 {
+                let p = h.lists[i]
+                let out: Vec<Val> = Vec.with_capacity(p.n)
+                for k in p.at..p.at + p.n { out.push(c.val(h, syms, h.items[k], mut to)) }
+                let _ = to.h.list(out)
+                c.lists[i] = to.h.lists.len()
+            }
+            .List(c.lists[i] - 1)
+        }
+        .Rec(i) => {
+            if c.recs[i] == 0 {
+                let p = h.recs[i]
+                let out: Vec<Pair> = Vec.with_capacity(p.n)
+                for k in p.at..p.at + p.n {
+                    let q = h.pairs[k]
+                    let x = c.val(h, syms, q.val, mut to)
+                    if !(x is .Nil) { out.push(Pair { key: c.name(syms, q.key, mut to), val: x }) }
+                }
+                let _ = to.h.rec(out)
+                c.recs[i] = to.h.recs.len()
+            }
+            .Rec(c.recs[i] - 1)
+        }
+        .Action(a) => .Action(salted(a, c.salt))
+        // What is asked and what runs is of the program.
+        .Query(_) | .Stream(_) => .Nil
+        _ => v
+    }
+}
+
+/// What a happ shows now. Draw it first: `expand`.
+pub fn Rt.picture(mut rt: Rt) -> Picture {
+    let p = Picture { offset: rt.offset, focus: rt.focus }
+    let c = Carrier.new(rt.h, rt.p.syms, 0)
+    let runs = false
+    for d in rt.doings { if d.running { runs = true } }
+    p.nodes.push(Node { name: 0, el: .None, key: 0 })
+    for i in 1..rt.nodes.len() {
+        let n = rt.nodes[i]
+        let at = p.props.len()
+        for j in n.props.at..n.props.at + n.props.n {
+            let q = rt.props[j]
+            if q.val is .Nil { continue }
+            // The rows of a table and the cards of a board stand under it, those that show.
+            if (n.el == .Table || n.el == .Board) && (match rt.p.syms.names[q.key] { "pos" | "selection" | "expanded" | "filters" | "sort" | "key" => true, _ => false }) { continue }
+            let v = c.val(rt.h, rt.p.syms, q.val, mut p)
+            if !(v is .Nil) { p.props.push(Pair { key: c.name(rt.p.syms, q.key, mut p), val: v }) }
+        }
+        p.nodes.push(Node { name: c.name(rt.p.syms, n.name, mut p), el: n.el, key: n.key, props: Span { at, n: p.props.len() - at }, first: n.first, last: n.last, next: n.next, up: n.up })
+        if runs { let act = rt.does(i, "@click"); if act > 0 && rt.is_busy(act) { p.put(i, "busy", .Bool(true)) } }
+        if n.el == .TextInput && rt.text(i, "type") == "password" { let dots = p.h.str(dots_for(rt.text(i, "value"))); p.put(i, "value", dots) }
+        if n.el == .Terminal { rt.screen_of(i, mut p) }
+        for w in ["@value", "@change", "@input", "@text", "@find", "@query"] { let a = rt.does(i, w); if a > 0 && rt.typed.lookup(a) is .Some(nr) { p.heard.insert(a, nr) } }
+    }
+    p.overs = rt.overs.clone()
+    for x in rt.commands { p.commands.push(Command { keys: x.keys.clone(), act: x.act, over: x.over }) }
+    for x in rt.notices { p.notices.push(Said { id: x.id, text: x.text.clone(), tone: x.tone.clone(), label: x.label.clone(), act: if x.label == "" { 0 } else { rt.toast_act(x.id) } }) }
+    move p
+}
+
+/// A dot for each letter.
+pub fn dots_for(s: str) -> str { let out = ""; for _ in s.chars() { out.push("•") }; out }
+
+/// What stands in a field of dots after somebody typed in it.
+pub fn unmask(was: str, text: str) -> str {
+    let old: Vec<std.text.Char> = []
+    for c in was.chars() { old.push(c) }
+    let new: Vec<std.text.Char> = []
+    for c in text.chars() { new.push(c) }
+    let from: u64 = 0
+    while from < new.len() && from < old.len() && new[from] == std.text.Char(8226) { from += 1 }
+    let tail: u64 = 0
+    while tail + from < new.len() && tail + from < old.len() && new[new.len() - 1 - tail] == std.text.Char(8226) { tail += 1 }
+    let out = ""
+    for i in 0..from { out.push_char(old[i]) }
+    for i in from..new.len() - tail { out.push_char(new[i]) }
+    for i in old.len() - tail..old.len() { out.push_char(old[i]) }
+    out
+}
+
+/// The rows of a terminal: each a list with look, width and text of what looks the same.
+priv fn Rt.screen_of(rt: Rt, i: u64, mut p: Picture) {
+    for t in rt.terms {
+        if t.key != rt.nodes[i].key { continue }
+        let rows: Vec<Val> = []
+        for r in t.vt.shown(t.back, !t.over) {
+            let out: Vec<Val> = []
+            for x in r { out.push(.Int(x.look.to_i64())); out.push(.Int(x.n.to_i64())); out.push(p.h.str(x.text)) }
+            rows.push(p.h.list(out))
+        }
+        let l = p.h.list(rows)
+        p.put(i, "screen", l)
+        p.put(i, "app_keys", .Bool(t.vt.app_keys))
+        p.put(i, "paste_marks", .Bool(t.vt.paste_marks))
+        p.put(i, "back", .Int(t.back.to_i64()))
+        p.put(i, "over", .Bool(t.over))
+        let s = p.h.str(t.trouble)
+        p.put(i, "trouble", s)
+        return
+    }
+}
+
+/// Whether the action that a press starts is under way, with the same arguments.
+priv fn Rt.is_busy(mut rt: Rt, act: u64) -> bool {
+    let .Some(.Block { block, env, .. }) = rt.acts.lookup(act) else { return false }
+    for i in block.at..block.at + block.n {
+        let s = rt.p.sts[rt.p.st_ids[i]]
+        if s.kind != .Call { continue }
+        let at = rt.find(env, s.name)
+        if at == 0 { continue }
+        if rt.read_slot(at) is .Action(d) {
+            if !rt.doings[d].running { continue }
+            let args = rt.fit(s.args, rt.p.decls[rt.doings[d].decl].params, env)
+            let same = true
+            for j in 0..args.len() { if j < rt.doings[d].args.len() && !rt.h.same(args[j], rt.doings[d].args[j]) { same = false } }
+            if same { return true }
+        }
+    }
+    false
+}
+
+/// Pictures in one, with where each part of it came from.
+pub struct Joint {
+    pub pic: Picture = Picture.new()
+    /// For each node, the picture it is of: 0 for what was here first.
+    pub of: Vec<u64> = [0, 0]
+    /// The picture of each key, action and notice of the others.
+    pub from: Map<u64, u64> = Map.new()
+}
+
+/// Puts what stands in `p` under a node. Its keys, actions and notices are salted, so that two happs never have the same.
+pub fn Joint.put(mut j: Joint, up: u64, p: Picture, who: u64, salt: u64) {
+    let c = Carrier.new(p.h, p.syms, salt)
+    let base = j.pic.nodes.len()
+    // The root of `p` is not drawn again: what stands in it goes under `up`.
+    let place = Vec.filled<u64>(p.nodes.len(), 0)
+    place[1] = up
+    for i in 2..p.nodes.len() { place[i] = base + i - 2 }
+    for i in 2..p.nodes.len() {
+        let n = p.nodes[i]
+        let at = j.pic.props.len()
+        for k in n.props.at..n.props.at + n.props.n {
+            let q = p.props[k]
+            let v = c.val(p.h, p.syms, q.val, mut j.pic)
+            if v is .Action(a) { if who > 0 { j.from.insert(a, who) } }
+            j.pic.props.push(Pair { key: c.name(p.syms, q.key, mut j.pic), val: v })
+        }
+        let key = salted(n.key, salt)
+        if who > 0 { j.from.insert(key, who) }
+        let above = place[n.up]
+        j.pic.nodes.push(Node { name: c.name(p.syms, n.name, mut j.pic), el: n.el, key, props: Span { at, n: n.props.n }, up: above })
+        j.of.push(who)
+        j.pic.hang(above, place[i])
+    }
+    for o in p.overs { j.pic.overs.push(place[o]) }
+    for x in p.commands { let act = salted(x.act, salt); if who > 0 { j.from.insert(act, who) }; j.pic.commands.push(Command { keys: x.keys.clone(), act, over: place[x.over] }) }
+    for x in p.notices {
+        let (id, act) = (salted(x.id, salt), salted(x.act, salt))
+        if who > 0 { j.from.insert(id, who); if act > 0 { j.from.insert(act, who) } }
+        j.pic.notices.push(Said { id, text: x.text.clone(), tone: x.tone.clone(), label: x.label.clone(), act })
+    }
+    for k in p.heard.keys() { j.pic.heard.insert(salted(k, salt), p.heard.lookup(k).unwrap_or(0)) }
+    j.pic.focus += p.focus
+}
+
+// ---- as text ----
+//
+// One line for each node, and more lines where a list or a text is long, so that a change is a few lines.
+// Every part says its own length, so nothing in it has to be marked. A quote or a backslash is never written: in JSON they are two.
+
+priv const VERSION: u8 = 49u8
+/// Every element by its number.
+priv const ALL: [E; 44] = [.None, .Row, .Column, .Grid, .Box, .Stack, .Scroll, .Text, .Icon, .Spacer, .Divider, .Button, .TextInput, .TextArea, .Check, .Switch, .Select, .Segmented, .DateInput, .Pill, .Bar, .Spinner, .Skeleton, .Chart, .Spark, .Markdown, .Code, .Log, .Over, .Drawer, .Modal, .Palette, .Table, .Tree, .Dag, .Image, .Terminal, .Menu, .Tabs, .Board, .Avatar, .Ring, .Unknown, .Inside]
+
+priv fn number_of(e: E) -> u64 { for i in 0..44 { if ALL[i] == e { return i } }; 0 }
+
+priv fn put_num(mut out: std.bytes.Bytes, n: u64) {
+    let x = n
+    while x > 31 { out.push_byte(DIGITS.byte((x & 31) | 32)); x = x >> 5u64 }
+    out.push_byte(DIGITS.byte(x))
+}
+
+priv fn put_int(mut out: std.bytes.Bytes, n: i64) { out.push_str(std.text.show(n)); out.push_byte(59u8) }
+
+priv fn put_str(mut out: std.bytes.Bytes, s: str) { put_num(mut out, s.len()); out.push_str(s) }
+
+priv fn put_key(mut out: std.bytes.Bytes, k: u64) { let x = k; for _ in 0..11 { out.push_byte(DIGITS.byte(x & 63)); x = x >> 6u64 } }
+
+priv fn Picture.put_val(p: Picture, v: Val, mut out: std.bytes.Bytes) {
+    match v {
+        .Bool(b) => out.push_byte(if b { 116u8 } else { 102u8 })
+        .Int(n) => { out.push_byte(35u8); put_int(mut out, n) }
+        .Num(x) => { out.push_byte(46u8); out.push_str("$x"); out.push_byte(59u8) }
+        .Str(_) => { out.push_byte(115u8); put_str(mut out, p.h.s(v)) }
+        .List(i) => {
+            let s = p.h.lists[i]
+            out.push_byte(91u8)
+            put_num(mut out, s.n)
+            for k in s.at..s.at + s.n { if s.n > 4 { out.push_byte(10u8) }; p.put_val(p.h.items[k], mut out) }
+        }
+        .Rec(i) => {
+            let s = p.h.recs[i]
+            out.push_byte(123u8)
+            put_num(mut out, s.n)
+            for k in s.at..s.at + s.n { let q = p.h.pairs[k]; put_str(mut out, p.syms.names[q.key]); p.put_val(q.val, mut out) }
+        }
+        .Action(a) => { out.push_byte(33u8); put_key(mut out, a) }
+        _ => out.push_byte(48u8)
+    }
+}
+
+priv fn Picture.put_node(p: Picture, i: u64, deep: u64, mut out: std.bytes.Bytes) {
+    let n = p.nodes[i]
+    out.push_byte(45u8)
+    put_num(mut out, deep)
+    put_num(mut out, number_of(n.el))
+    put_key(mut out, n.key)
+    put_str(mut out, p.syms.names[n.name])
+    put_num(mut out, n.props.n)
+    for k in n.props.at..n.props.at + n.props.n { let q = p.props[k]; put_str(mut out, p.syms.names[q.key]); p.put_val(q.val, mut out) }
+    out.push_byte(10u8)
+    let c = n.first
+    while c > 0 { p.put_node(c, deep + 1, mut out); c = p.nodes[c].next }
+}
+
+priv fn Picture.write(p: Picture) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(VERSION)
+    put_int(mut out, p.offset)
+    put_num(mut out, p.focus)
+    out.push_byte(10u8)
+    p.put_node(1, 0, mut out)
+    for o in p.overs { p.put_node(o, 0, mut out) }
+    for x in p.commands {
+        let over: u64 = 0
+        for k in 0..p.overs.len() { if p.overs[k] == x.over { over = k + 1 } }
+        out.push_byte(99u8); put_str(mut out, x.keys); put_key(mut out, x.act); put_num(mut out, over); out.push_byte(10u8)
+    }
+    for x in p.notices { out.push_byte(110u8); put_key(mut out, x.id); put_str(mut out, x.text); put_str(mut out, x.tone); put_str(mut out, x.label); put_key(mut out, x.act); out.push_byte(10u8) }
+    let acts = p.heard.keys()
+    acts.sort_by { a, b => a.cmp(b) }
+    for a in acts { out.push_byte(104u8); put_key(mut out, a); put_num(mut out, p.heard.lookup(a).unwrap_or(0)); out.push_byte(10u8) }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// The whole picture as text, for an event.
+pub fn Picture.encode(p: Picture) -> str { if p.sent == "" { p.write() } else { p.sent.clone() } }
+
+/// Writes the text once, for all that asks for it later.
+pub fn Picture.seal(mut p: Picture) { p.sent = p.write() }
+
+/// Reads such a text from front to back.
+priv struct Reader { s: str, at: u64 = 0 }
+
+priv fn Reader.byte(mut r: Reader) -> u8 fails { std.Malformed } {
+    if r.at >= r.s.len() { fail std.Malformed { at: r.at } }
+    r.at += 1
+    r.s.byte(r.at - 1)
+}
+
+priv fn Reader.want(mut r: Reader, b: u8) fails { std.Malformed } { if r.byte()? != b { fail std.Malformed { at: r.at } } }
+
+priv fn Reader.num(mut r: Reader) -> u64 fails { std.Malformed } {
+    let (n, shift): (u64, u64) = (0, 0)
+    while true {
+        let d = digit(r.byte()?)
+        if d > 63 || shift > 60 { fail std.Malformed { at: r.at } }
+        n = n | ((d & 31) << shift)
+        if d < 32 { return n }
+        shift += 5
+    }
+    n
+}
+
+priv fn Reader.str(mut r: Reader) -> str fails { std.Malformed } {
+    let n = r.num()?
+    if n > r.s.len() - r.at || !r.s.is_char_boundary(r.at) || !r.s.is_char_boundary(r.at + n) { fail std.Malformed { at: r.at } }
+    let out = r.s[r.at..r.at + n].clone()
+    r.at += n
+    out
+}
+
+priv fn Reader.key(mut r: Reader) -> u64 fails { std.Malformed } {
+    if r.s.len() - r.at < 11 { fail std.Malformed { at: r.at } }
+    let k: u64 = 0
+    for i in 0..11 { let d = digit(r.s.byte(r.at + 10 - i)); if d > 63 || i == 0 && d > 15 { fail std.Malformed { at: r.at } }; k = (k << 6u64) | d }
+    r.at += 11
+    k
+}
+
+/// The letters up to the next `;`.
+priv fn Reader.until(mut r: Reader) -> str fails { std.Malformed } {
+    let from = r.at
+    while r.byte()? != 59u8 { if r.at - from > 400 { fail std.Malformed { at: r.at } } }
+    if !r.s.is_char_boundary(from) { fail std.Malformed { at: r.at } }
+    r.s[from..r.at - 1].clone()
+}
+
+priv fn Reader.int(mut r: Reader) -> i64 fails { std.Malformed } { let s = r.until()?; let n: Option<i64> = try std.text.parse_i64(s); match n { .Some(x) => x, .None => fail std.Malformed { at: r.at } } }
+
+priv fn Reader.val(mut r: Reader, mut p: Picture, deep: u64) -> Val fails { std.Malformed } {
+    if deep > 200 { fail std.Malformed { at: r.at } }
+    let b = r.byte()?
+    if b == 10u8 { b = r.byte()? }
+    match b {
+        116u8 => .Bool(true)
+        102u8 => .Bool(false)
+        48u8 => .Nil
+        35u8 => .Int(r.int()?)
+        46u8 => { let s = r.until()?; let x: Option<f64> = try std.num.parse_f64(s); .Num(x.unwrap_or(0.0)) }
+        115u8 => { let s = r.str()?; p.h.str(s) }
+        91u8 => {
+            let n = r.num()?
+            let out: Vec<Val> = []
+            for _ in 0..n { out.push(r.val(mut p, deep + 1)?) }
+            p.h.list(out)
+        }
+        123u8 => {
+            let n = r.num()?
+            let out: Vec<Pair> = []
+            for _ in 0..n { let name = r.str()?; let key = p.syms.id(name); out.push(Pair { key, val: r.val(mut p, deep + 1)? }) }
+            p.h.rec(out)
+        }
+        33u8 => .Action(r.key()?)
+        _ => fail std.Malformed { at: r.at }
+    }
+}
+
+pub fn Picture.decode(s: str) -> Picture fails { std.Malformed } {
+    let r = Reader { s: s.clone() }
+    r.want(VERSION)?
+    let p = Picture { offset: r.int()? }
+    p.focus = r.num()?
+    r.want(10u8)?
+    p.nodes.push(Node { name: 0, el: .None, key: 0 })
+    // The nodes around the one that is read.
+    let around: Vec<u64> = []
+    while r.at < s.len() {
+        match r.byte()? {
+            45u8 => {
+                let deep = r.num()?
+                if deep > around.len() || around.len() == 0 && p.nodes.len() > 1 { fail std.Malformed { at: r.at } }
+                let el = r.num()?
+                if el > 43 { fail std.Malformed { at: r.at } }
+                let key = r.key()?
+                let name = r.str()?
+                let n = r.num()?
+                let i = p.add(if deep > 0 { around[deep - 1] } else { 0 }, ALL[el], name, key)
+                for _ in 0..n { let name = r.str()?; let k = p.syms.id(name); let v = r.val(mut p, 0)?; p.props.push(Pair { key: k, val: v }) }
+                p.nodes[i].props.n = n
+                if deep == 0 && i > 1 { p.overs.push(i) }
+                while around.len() > deep { let _ = try around.pop() }
+                around.push(i)
+            }
+            99u8 => { let keys = r.str()?; let act = r.key()?; let o = r.num()?; if o > p.overs.len() { fail std.Malformed { at: r.at } }; p.commands.push(Command { keys, act, over: if o > 0 { p.overs[o - 1] } else { 0 } }) }
+            110u8 => { let id = r.key()?; let text = r.str()?; let tone = r.str()?; let label = r.str()?; p.notices.push(Said { id, text, tone, label, act: r.key()? }) }
+            104u8 => { let a = r.key()?; p.heard.insert(a, r.num()?) }
+            _ => fail std.Malformed { at: r.at }
+        }
+        r.want(10u8)?
+    }
+    if p.nodes.len() < 2 { fail std.Malformed { at: r.at } }
+    p.sent = s.clone()
+    move p
+}
+
+// ---- what changed ----
+
+/// The end of the line that begins at `at`, with its last byte.
+priv fn line_end(s: str, at: u64) -> u64 { let e = at; while e < s.len() && s.byte(e) != 10u8 { e += 1 }; std.num.min(e + 1, s.len()) }
+
+priv fn stands(s: str, at: u64, line: str) -> bool { at + line.len() <= s.len() && std.text.matches_at(s, at, line) }
+
+/// What changed from `a` to `b`, "" when nothing did.
+pub fn change(a: Picture, b: Picture) -> str { change_text(a.encode(), b.encode()) }
+
+/// The lines of `b`: those that `a` has are told by where they are, the others are sent.
+fn change_text(a: str, b: str) -> str {
+    if a == b { return "" }
+    let lines: Map<u64, u64> = Map.new()
+    let at: u64 = 0
+    while at < a.len() { let e = line_end(a, at); let k = mix_text(5, a[at..e]); if !lines.contains(k) { lines.insert(k, at) }; at = e }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(VERSION)
+    put_num(mut out, a.len())
+    put_key(mut out, mix_text(5, a))
+    // What is copied and what is new, not written yet; and where the next line of `a` begins.
+    let (from, len, new, next): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let at: u64 = 0
+    while at < b.len() {
+        let e = line_end(b, at)
+        let line = b[at..e].clone()
+        let found: Option<u64> = if stands(a, next, line) { .Some(next) } else if line.len() < 16 { .None } else { lines.lookup(mix_text(5, line)) }
+        if found is .Some(x) { if !stands(a, x, line) { found = .None } }
+        if found is .Some(x) {
+            if new > 0 { put_new(mut out, b, at - new, new); new = 0 }
+            if len > 0 && x == from + len { len += line.len() } else { put_copy(mut out, from, len); from = x; len = line.len() }
+            next = x + line.len()
+        } else {
+            put_copy(mut out, from, len)
+            len = 0
+            new += line.len()
+            // Most often a line is another one in the same place.
+            if next < a.len() { next = line_end(a, next) }
+        }
+        at = e
+    }
+    put_copy(mut out, from, len)
+    if new > 0 { put_new(mut out, b, b.len() - new, new) }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn put_copy(mut out: std.bytes.Bytes, from: u64, len: u64) { if len > 0 { out.push_byte(61u8); put_num(mut out, from); put_num(mut out, len) } }
+
+priv fn put_new(mut out: std.bytes.Bytes, b: str, at: u64, len: u64) { out.push_byte(43u8); put_str(mut out, b[at..at + len]) }
+
+/// Makes `p` what the other side has now. Fails when the change was made from another picture: ask for the whole one.
+pub fn Picture.apply(mut p: Picture, change: str) fails { std.Malformed } {
+    if change != "" { p = Picture.decode(patched(p.encode(), change)?)? }
+}
+
+fn patched(old: str, change: str) -> str fails { std.Malformed } {
+    let r = Reader { s: change.clone() }
+    r.want(VERSION)?
+    if r.num()? != old.len() || r.key()? != mix_text(5, old) { fail std.Malformed { at: r.at } }
+    let out = std.bytes.Bytes.new()
+    while r.at < change.len() {
+        let b = r.byte()?
+        if b == 43u8 { let s = r.str()?; out.push_str(s); continue }
+        if b != 61u8 { fail std.Malformed { at: r.at } }
+        let from = r.num()?
+        let n = r.num()?
+        if from > old.len() || n > old.len() - from || !old.is_char_boundary(from) || !old.is_char_boundary(from + n) { fail std.Malformed { at: r.at } }
+        out.push_str(old[from..from + n])
+    }
+    out.to_str()?
+}

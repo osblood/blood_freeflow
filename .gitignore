@@ -61,8 +61,11 @@ Thumbs.db
 *.orig
 *.rej
 
-# The libraries: `make libs` brings them from ../blood_lib.
-/lib/
+# The libraries: `make libs` brings them from ../blood_lib, but for our own, which lib.own names.
+/lib/*
+!/lib/happ/
+!/lib/happ_draw/
+!/lib/router_client/
 
 # `make` writes the commit in it
 /server/stamp.blood

@@ -1,0 +1,854 @@
+/// A happ in a window: the engine, how its nodes look, and the states of the native controls.
+namespace happ_draw
+
+pub enum Msg {
+    Do { act: u64 }
+    /// A press that brings a text, such as the row that it is on.
+    Say { act: u64, text: str }
+    /// A control has another value, as JSON.
+    Put { act: u64, v: str }
+    /// A text after a key. `hush`: typed over dots.
+    Type { act: u64, text: str, hush: bool }
+    Pick { key: u64, act: u64, event: hero.PickerEvent }
+    Area { key: u64, act: u64, change: ui.FieldChange }
+    Day { key: u64, act: u64, event: hero.DateEvent }
+    Chart { key: u64, event: hero.ChartEvent }
+    /// A card of a board is dragged.
+    Drag { board: u64, lane: u64, place: u64, key: u64, act: u64, tap: u64, event: ui.DragEvent }
+    /// A card goes to another lane from the keyboard.
+    Shift { board: u64, key: u64, act: u64, to: i64 }
+    Lanes { key: u64, by: i64 }
+    Nav { act: u64, v: str, nav: hero.Navigation }
+    /// Opens or shuts the menu of a node.
+    Menu { key: u64, rect: ui.Rect }
+    Shut { key: u64 }
+    /// A press in a menu: does it, and the menu goes.
+    Chosen { act: u64 }
+    Toast { key: str }
+    Tip { text: str, rect: ui.Rect }
+    NoTip
+    /// A press beside an open list.
+    Beside
+    /// The field of a list has lost the keys a moment ago.
+    Left { key: u64 }
+    /// Bytes for a terminal, and rows it goes up into its past.
+    Keys { key: u64, bytes: Vec<u8> }
+    Roll { key: u64, by: i64 }
+    Paste { key: u64 }
+    /// A log: what is looked for, whether long lines fold, the first line that shows, lines up or down, and all of it on the clipboard.
+    LogFind { key: u64, text: str }
+    LogWrap { key: u64 }
+    LogTo { key: u64, top: i64 }
+    LogBy { key: u64, by: f32, last: i64 }
+    LogCopy { key: u64 }
+    /// How large a graph is, and what of it is in the middle.
+    Sight { key: u64, zoom: f32, x: f32, y: f32 }
+    /// The pointer came to a component with handles, or left it.
+    Near { key: u64 }
+    Far { key: u64 }
+    /// A component is moved, or made larger or smaller. What is true of it now comes along.
+    Carry { key: u64, grows: bool, act: u64, at: ui.Rect, around: ui.Size, event: ui.DragEvent }
+    /// Something may have opened that wants the keys, in a picture from elsewhere.
+    Look { left: u64 }
+}
+
+pub struct Choices { pub key: u64, pub stamp: u64, pub now: str, pub state: hero.PickerState, pub values: Vec<str> = [], pub rows: Vec<Row> = [], pub seen: u64 = 0, pub typed: bool = false, pub left: bool = false }
+/// What a row of a palette does: it is run, it asks for the rest of its group, or it asks again.
+@derive(Copy, Eq)
+pub enum Row { Run, More, Again }
+pub struct Area { pub key: u64, pub state: hero.TextAreaState, pub seen: u64 = 0 }
+pub struct Day { pub key: u64, pub now: str, pub state: hero.DatePickerState, pub seen: u64 = 0 }
+pub struct Graph { pub key: u64, pub stamp: u64, pub by: f64 = 1.0, pub data: hero.ChartData, pub state: hero.ChartState, pub seen: u64 = 0 }
+
+/// The card that is under way, where it is and where it would fall.
+pub struct Held { pub key: u64, pub x: f32, pub y: f32, pub w: f32, pub lane: u64 }
+
+/// A picture from elsewhere, and what keeps its numbers apart from the others.
+struct Guest { id: str, pic: happ.Picture, salt: u64 }
+
+/// A text that was typed in a picture from elsewhere, and is not in it yet.
+struct Typed { act: u64, text: str, nr: u64, at: i64, sent_at: i64 = 0, sent: bool = false }
+
+/// A value that was given to a control there, and what it was before.
+struct Wish { act: u64, v: str, was: str, at: i64 }
+
+/// How a log or a graph is looked at. `y`: the part of a line that was rolled. `zoom`: 0 while a graph fits itself. `top`: -1 while a log follows the newest.
+pub struct Eye { pub key: u64, pub find: str = "", pub wraps: bool = false, pub top: i64 = -1, pub zoom: f32 = 0.0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+/// How large something was drawn, for who makes what is in it. `told`: what was said of it last.
+struct Spot { key: u64, w: std.sync.Atomic<u32>, h: std.sync.Atomic<u32>, told_w: u32 = 0u32, told_h: u32 = 0u32, seen: u64 = 0 }
+
+fn Spot.size(s: Spot) -> (u32, u32) { (std.sync.Atomic.load(s.w, .Relaxed), std.sync.Atomic.load(s.h, .Relaxed)) }
+
+priv fn Spot.say(s: Spot, w: u32, h: u32) { std.sync.Atomic.store(s.w, w, .Relaxed); std.sync.Atomic.store(s.h, h, .Relaxed) }
+
+/// A component that is moved or resized: where it is now. `dropped`: when that was; it stays there until its layout says something else.
+pub struct Carry { pub key: u64, pub at: ui.Rect, pub was: ui.Rect, pub dropped: i64 = 0 }
+
+pub struct App {
+    pub about: happ.About
+    /// The happ that runs in this window. One over a picture from elsewhere has an empty one, with only the notices of the window.
+    pub rt: happ.Rt
+    pub theme: hero.theme.Theme
+    /// What is drawn: the page of `rt`, and in it the pictures from elsewhere.
+    pub pic: happ.Picture = happ.Picture.new()
+    priv base: happ.Picture = happ.Picture.new()
+    priv guests: Vec<Guest> = []
+    /// Which of them each node is of, and each key, action and notice. 0: of `rt`.
+    priv of: Vec<u64> = []
+    priv from: Map<u64, u64> = Map.new()
+    priv out: Vec<(str, happ.Deed)> = []
+    priv typed: Vec<Typed> = []
+    priv wishes: Vec<Wish> = []
+    /// What was pressed there last, and when. 0: nothing that waits.
+    priv pressed: u64 = 0
+    priv pressed_at: i64 = 0
+    priv nr: u64 = 0
+    /// Something is drawn in another way, though `rt` did not change.
+    priv old: bool = false
+    priv gen: u64 = 0
+    pub looks: Vec<Look> = []
+    /// The panels, dialogs and palettes that were open at the last look.
+    priv opened: Vec<u64> = []
+    priv focus: u64 = 0
+    pub picks: Vec<Choices> = []
+    pub areas: Vec<Area> = []
+    pub days: Vec<Day> = []
+    pub graphs: Vec<Graph> = []
+    pub eyes: Vec<Eye> = []
+    spots: Vec<Spot> = []
+    pub held: Option<Held> = .None
+    pub first_lane: Map<u64, u64> = Map.new()
+    pub tip: Option<(str, ui.Rect)> = .None
+    pub menu_at: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    /// The menu that was opened in this window. One that somebody opened in another does not show here.
+    pub menu_of: u64 = 0
+    /// The component under the pointer, and the one that is carried.
+    pub near: u64 = 0
+    pub carry: Option<Carry> = .None
+    /// The width that the window was drawn with; the happ is laid out anew when it changed.
+    pub width: std.sync.Atomic<u32>
+    pub height: std.sync.Atomic<u32>
+    /// The room that is left around the page.
+    pub inset: ui.Insets = usual_inset()
+}
+
+/// The buttons of a window of macOS lie over its page.
+priv fn usual_inset() -> ui.Insets { ui.Insets { top: if std.os.target() is .MacOs { 28.0 } else { 0.0 } } }
+
+pub fn App.new(move f: happ.Folder, address: str, now: i64, dark: bool) -> App {
+    App.new_themed(move f, address, now, dark, hero.theme.Theme.skin(if dark { .Dark } else { .Light }, .Violet))
+}
+
+pub fn App.new_themed(move f: happ.Folder, address: str, now: i64, dark: bool, theme: hero.theme.Theme) -> App {
+    let about = f.about.clone()
+    let rt = happ.Rt.new(move f.prog, if address == "" { about.entry.clone() } else { address.clone() }, now)
+    rt.dark = dark
+    let a = App { about, rt: move rt, theme: theme.clone(), width: std.sync.Atomic.new(1240u32), height: std.sync.Atomic.new(820u32) }
+    a.renew()
+    move a
+}
+
+/// Draws a picture that came from elsewhere: a stage, or a Hero. What a person does comes out of `deeds`.
+pub fn App.over(move p: happ.Picture, now: i64, theme: hero.theme.Theme) -> App {
+    let a = App.new_themed(happ.Folder { about: happ.About {}, prog: happ.Prog.new() }, "", now, theme.appearance == .Dark, theme)
+    a.show("", move p)
+    move a
+}
+
+// ---- pictures from elsewhere ----
+
+/// How long a typed text waits for the next key before it goes.
+priv const TYPES_FOR: i64 = 120
+/// A press is marked as busy when nothing came of it for this long.
+priv const WAITS_FOR: i64 = 200
+
+/// What `Inside id` draws: a picture from elsewhere. "": the whole page of `App.over`.
+pub fn App.show(mut a: App, id: str, move p: happ.Picture) {
+    let at = a.guests.len()
+    for k in 0..a.guests.len() { if a.guests[k].id == id { at = k } }
+    // Who sent it may be new there, and has to hear again how large everything is.
+    for i in 0..a.spots.len() { a.spots[i].told_w = 0u32 }
+    if at < a.guests.len() { a.guests[at].pic = move p } else { a.guests.push(Guest { id: id.clone(), pic: move p, salt: happ.mix_text(0x6e57, id) }) }
+    a.came(at + 1)
+}
+
+/// A change that came for such a picture. Fails when one before it is missing: ask for the whole picture.
+pub fn App.changed(mut a: App, id: str, change: str) fails { std.Malformed } {
+    for k in 0..a.guests.len() { if a.guests[k].id == id { a.guests[k].pic.apply(change)?; a.came(k + 1); return } }
+    fail std.Malformed { at: 0 }
+}
+
+pub fn App.unshow(mut a: App, id: str) { a.guests.retain { g => g.id != id }; a.out.retain { x => x.0 != id }; a.old = true; a.renew() }
+
+priv fn App.came(mut a: App, who: u64) {
+    if a.pressed > 0 && a.from.lookup(a.pressed) == .Some(who) { a.pressed = 0 }
+    a.old = true
+    a.renew()
+}
+
+/// What a person did in a picture from elsewhere, with its id. Take them after `on` and after `tick`.
+pub fn App.deeds(mut a: App) -> Vec<(str, happ.Deed)> { std.mem.take(mut a.out) }
+
+/// The states, arguments and answers of views that are not shown go, also those that Back keeps.
+pub fn App.forget(mut a: App) {
+    a.rt.forget()
+    a.typed = []
+    a.wishes = []
+    a.rt.dirty = true
+    a.renew()
+}
+
+/// Does it here, or hands it out when it belongs to a picture from elsewhere.
+priv fn App.give(mut a: App, d: happ.Deed) {
+    let k = d.about()
+    let who = if k == 0 { 0 } else { a.from.lookup(k).unwrap_or(0) }
+    if who == 0 { a.rt.deed(d); return }
+    // What was typed before it is there first.
+    a.send_typed(true)
+    if d is .Do { act, .. } { a.pressed = act; a.pressed_at = a.rt.now }
+    if d is .Value { act, v } {
+        let i = a.node_with(act)
+        a.wishes.retain { w => w.act != act }
+        if i > 0 { a.wishes.push(Wish { act, v: v.clone(), was: a.pic.h.json(a.pic.syms, a.pic.get(i, "value")), at: a.rt.now }) }
+        a.old = true
+    }
+    let g = a.guests[who - 1]
+    a.out.push((g.id.clone(), d.salted(g.salt)))
+}
+
+/// The node that has this action, 0 when none has.
+priv fn App.node_with(a: App, act: u64) -> u64 {
+    for i in 1..a.pic.nodes.len() { let s = a.pic.nodes[i].props; for k in s.at..s.at + s.n { if a.pic.props[k].val is .Action(x) { if x == act { return i } } } }
+    0
+}
+
+/// A text after a key. It shows at once; to another place it goes when the fingers rest for a moment.
+priv fn App.types(mut a: App, act: u64, text: str, hush: bool) {
+    if a.from.lookup(act).unwrap_or(0) == 0 { a.rt.deed(.Text { act, text: text.clone(), nr: 0, hush }); return }
+    // The number is the time, so that it is higher than those of another window and of this one before it was closed.
+    a.nr = std.num.max(a.nr + 1, std.num.max(0i64, a.rt.now).to_u64())
+    let at = a.typed.len()
+    for k in 0..a.typed.len() { if a.typed[k].act == act { at = k } }
+    if at == a.typed.len() { a.typed.push(Typed { act, text: "", nr: 0, at: 0 }) }
+    a.typed[at].text = if hush { happ.dots_for(text) } else { text.clone() }
+    a.typed[at].nr = a.nr
+    a.typed[at].at = a.rt.now
+    a.typed[at].sent = hush
+    a.old = true
+    // Each key over dots says what it changes, so none is left out.
+    if hush { a.send_typed(true); a.send(act, .Text { act, text: text.clone(), nr: a.nr, hush }) } else { a.send_typed(false) }
+}
+
+priv fn App.send(mut a: App, act: u64, d: happ.Deed) {
+    let who = a.from.lookup(act).unwrap_or(0)
+    if who > 0 { let g = a.guests[who - 1]; a.out.push((g.id.clone(), d.salted(g.salt))) }
+}
+
+priv fn App.send_typed(mut a: App, all: bool) {
+    for k in 0..a.typed.len() {
+        if a.typed[k].sent || !all && a.rt.now - a.typed[k].sent_at < TYPES_FOR { continue }
+        a.typed[k].sent = true
+        a.typed[k].sent_at = a.rt.now
+        let (act, text, nr) = (a.typed[k].act, a.typed[k].text.clone(), a.typed[k].nr)
+        a.send(act, .Text { act, text, nr, hush: false })
+    }
+}
+
+/// Puts the pictures from elsewhere where they belong.
+priv fn App.join(mut a: App) {
+    let holds = false
+    for n in a.base.nodes { if n.el == .Inside { holds = true } }
+    if a.guests.len() == 0 && !holds { a.pic = a.base.clone(); a.of = Vec.filled<u64>(a.pic.nodes.len(), 0); a.from.clear(); return }
+    let j = happ.Joint {}
+    j.put(1, a.base, 0, 0)
+    j.pic.offset = a.base.offset
+    for k in 0..a.guests.len() { if a.guests[k].id == "" { j.pic.offset = a.guests[k].pic.offset; j.put(1, a.guests[k].pic, k + 1, a.guests[k].salt) } }
+    for i in 2..j.pic.nodes.len() {
+        if j.pic.nodes[i].el != .Inside || j.of[i] > 0 { continue }
+        let id = j.pic.text(i, "pos")
+        let who: u64 = 0
+        for k in 0..a.guests.len() { if a.guests[k].id == id && id != "" { who = k + 1 } }
+        if who > 0 { j.put(i, a.guests[who - 1].pic, who, a.guests[who - 1].salt) } else { j.pic.say(i, happ.mix(j.pic.nodes[i].key, 3), "“$id” is not here"); j.of.push(0) }
+    }
+    a.pic = std.mem.replace(mut j.pic, happ.Picture.new())
+    a.of = std.mem.take(mut j.of)
+    a.from = std.mem.replace(mut j.from, Map.new())
+}
+
+/// Writes over a picture from elsewhere what this person did and it does not know yet.
+priv fn App.echo(mut a: App) {
+    if a.typed.len() == 0 && a.wishes.len() == 0 && a.pressed == 0 { return }
+    let now = a.rt.now
+    let heard: Vec<u64> = []
+    for t in a.typed { if t.sent && a.pic.heard.lookup(t.act).unwrap_or(0) >= t.nr || now - t.at > 10000 { heard.push(t.act) } }
+    a.typed.retain { t => !heard.contains(t.act) }
+    for i in 1..a.pic.nodes.len() {
+        let s = a.pic.nodes[i].props
+        for k in s.at..s.at + s.n {
+            let .Action(act) = a.pic.props[k].val else { continue }
+            let name = a.pic.syms.names[a.pic.props[k].key].clone()
+            let to = match name { "@text" => "text", "@find" => "find", "@query" => "query", "@value" | "@change" | "@input" => "value", _ => "" }
+            if to == "" { if act == a.pressed && name == "@click" && now - a.pressed_at >= WAITS_FOR { a.pic.put(i, "busy", .Bool(true)); break }; continue }
+            for t in a.typed { if t.act == act { let v = a.pic.h.str(t.text); a.pic.put(i, to, v) } }
+            for q in 0..a.wishes.len() {
+                if a.wishes[q].act != act { continue }
+                // Another value than before is the answer, whatever it is.
+                if now - a.wishes[q].at > 3000 || a.pic.h.json(a.pic.syms, a.pic.get(i, "value")) != a.wishes[q].was { a.wishes[q].act = 0; continue }
+                let v = a.pic.h.parse(mut a.pic.syms, a.wishes[q].v) ?? happ.Val.Nil
+                a.pic.put(i, "value", v)
+                if a.pic.nodes[i].el == .Tabs { a.pic.put(i, "on", v) }
+            }
+        }
+    }
+    a.wishes.retain { w => w.act > 0 && now - w.at <= 3000 }
+}
+
+/// How large the places are, for who made what is in them.
+priv fn App.tell_sizes(mut a: App) {
+    for k in 0..a.spots.len() {
+        let (w, h) = a.spots[k].size()
+        if w == 0u32 || w == a.spots[k].told_w && h == a.spots[k].told_h { continue }
+        let key = a.spots[k].key
+        let i = if key == 0 { 1 } else { a.pic.node_of(key) }
+        if i == 0 { continue }
+        let (wide, high) = (w.to_u64(), h.to_u64())
+        if a.pic.nodes[i].el == .Terminal { a.give(.Fits { key, cols: wide, rows: high }) }
+        else if key > 0 && a.of[i] > 0 { a.give(.Size { key, w: wide, h: high }) }
+        else {
+            // One that stands in the window itself is told that its whole page is as large.
+            let id = if key == 0 { "" } else { a.pic.text(i, "pos") }
+            let there = false
+            for g in a.guests { if g.id == id { there = true } }
+            if !there { continue }
+            a.out.push((id, .Size { key: 0, w: wide, h: high }))
+        }
+        a.spots[k].told_w = w
+        a.spots[k].told_h = h
+    }
+}
+
+fn App.has_spot(a: App, key: u64) -> bool { for k in 0..a.spots.len() { if a.spots[k].key == key { return true } }; false }
+
+fn App.spot(a: App, key: u64, w: f32, h: f32) {
+    for k in 0..a.spots.len() { if a.spots[k].key == key { a.spots[k].say(std.f32.max(1.0, w).to_u32(), std.f32.max(1.0, h).to_u32()) } }
+}
+
+// ---- the window ----
+
+/// Whether a list hangs open over the page. Not while its field is typed in: a page that can be pressed takes the keys away.
+pub fn App.hangs(a: App) -> bool { for x in a.picks { if x.state.overlay.open && !x.typed && a.palette(x.key) == 0 { return true } }; false }
+
+/// Shuts every open list but that of `keep`: something else is used now.
+priv fn App.shut(mut a: App, keep: u64, mut cmds: ui.Cmds<Msg>) {
+    for i in 0..a.picks.len() {
+        if a.picks[i].key == keep || !a.picks[i].state.overlay.open || a.palette(a.picks[i].key) > 0 { continue }
+        let _ = a.picks[i].state.apply(.Dismiss, mut cmds)
+    }
+}
+
+/// Draws the tree anew after something changed.
+pub fn App.renew(mut a: App) {
+    if a.rt.shade is .Some(dark) {
+        a.rt.dark = dark
+        a.rt.shade = .None
+        a.rt.dirty = true
+        let b = hero.theme.ThemeBuilder.new(if dark { .Dark } else { .Light }, a.theme.preset)
+        b.accent(a.theme.accent)
+        a.theme = b.build()
+    }
+    a.rt.size(std.sync.Atomic.load(a.width, .Relaxed).to_i64(), std.sync.Atomic.load(a.height, .Relaxed).to_i64())
+    if a.rt.dirty { a.rt.expand(); a.base = a.rt.picture(); a.join() } else if a.old { a.join() }
+    a.old = false
+    a.gen += 1
+    a.echo()
+    a.looks = looks(a.pic, a.theme)
+    a.sync()
+}
+
+/// The time passes. True when the window is to be drawn again.
+pub fn App.tick(mut a: App, now: i64) -> bool {
+    let resized = a.rt.wide != std.sync.Atomic.load(a.width, .Relaxed).to_i64() || a.rt.tall != std.sync.Atomic.load(a.height, .Relaxed).to_i64()
+    a.tell_sizes()
+    let before = a.rt.now
+    let _ = a.rt.tick(now)
+    a.send_typed(false)
+    // What waits too long is shown as it is there.
+    for t in a.typed { if now - t.at > 10000 { a.old = true } }
+    for w in a.wishes { if now - w.at > 3000 { a.old = true } }
+    if a.pressed > 0 && before - a.pressed_at < WAITS_FOR && now - a.pressed_at >= WAITS_FOR { a.old = true }
+    if a.pressed > 0 && now - a.pressed_at > 10000 { a.pressed = 0; a.old = true }
+    if a.carry is .Some(c) { if c.dropped > 0 && now - c.dropped > 3000 { a.carry = .None; a.old = true } }
+    if a.rt.dirty || resized || a.old { a.renew(); return true }
+    false
+}
+
+pub fn App.on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg { .Tip { .. } | .NoTip | .Left { .. } | .LogBy { .. } | .Sight { .. } | .Near { .. } | .Far { .. } | .Look { .. } => {}, .Pick { key, .. } => a.shut(key, mut cmds), _ => a.shut(0, mut cmds) }
+    let given = a.out.len()
+    match msg {
+        .Do { act } => a.give(.Do { act, given: [] })
+        .Say { act, text } => a.give(.Value { act, v: std.json.encode(text) })
+        .Put { act, v } => a.give(.Value { act, v: v.clone() })
+        .Type { act, text, hush } => a.types(act, text, hush)
+        .Pick { key, act, event } => {
+            let got: Option<str> = .None
+            let does: Row = .Run
+            let query: Option<str> = if event is .Query { value, .. } { .Some(value.clone()) } else { .None }
+            for i in 0..a.picks.len() {
+                if a.picks[i].key != key { continue }
+                if event is .FieldFocus(_) || event is .Query { .. } { a.picks[i].typed = true; a.picks[i].left = false }
+                // A press on an option takes the keys from the field first: the list waits for that.
+                else if event is .FieldBlur { a.picks[i].left = true; cmds.after(std.time.millis(300), .Left { key }) }
+                if a.picks[i].state.apply(event, mut cmds) is .Some(ix) { got = .Some(a.picks[i].values[ix].clone()); if ix < a.picks[i].rows.len() { does = a.picks[i].rows[ix] } }
+            }
+            let o = a.palette(key)
+            if o == 0 {
+                let i = a.pic.node_of(key)
+                if got is .Some(v) { if does == .Again { a.give(.Do { act: a.pic.does(i, "@retry"), given: [] }) } else { a.give(.Value { act, v }) } }
+                else if query is .Some(q) { let typed = a.pic.does(i, "@text"); if typed > 0 { a.types(typed, q, false) } }
+                if a.rt.dirty || a.old { a.renew() }
+                return
+            }
+            if got is .Some(v) { match does { .Run => a.give(.Do { act, given: [("id", v)] }), .More => a.give(.Do { act: a.pic.does(o, "@more"), given: [("group", v)] }), .Again => a.give(.Do { act: a.pic.does(o, "@retry"), given: [("group", v)] }) } }
+            if query is .Some(q) { let typed = a.pic.does(o, "@query"); if typed > 0 { a.types(typed, q, false) } }
+        }
+        .Area { key, act, change } => {
+            let got: Option<str> = .None
+            for i in 0..a.areas.len() { if a.areas[i].key == key && a.areas[i].state.apply(change) { got = .Some(a.areas[i].state.value().to_owned()) } }
+            if got is .Some(s) && act > 0 { a.types(act, s, false) }
+        }
+        .Day { key, act, event } => {
+            let got = ""
+            for i in 0..a.days.len() {
+                if a.days[i].key != key { continue }
+                a.days[i].state.apply(event, mut cmds)
+                let s = a.days[i].state.start.value.format()
+                if s != a.days[i].now { got = s.clone(); a.days[i].now = s }
+            }
+            if got != "" { a.give(.Value { act, v: std.json.encode(got) }) }
+        }
+        .Chart { key, event } => for i in 0..a.graphs.len() { if a.graphs[i].key == key { a.graphs[i].state.apply(event) } }
+        .Drag { board, lane, place, key, act, tap, event } => a.drag(board, lane, place, key, act, tap, event)
+        .Shift { board, key, act, to } => a.place(board, key, act, to, 100000)
+        .Lanes { key, by } => { let now = a.first_lane.lookup(key).unwrap_or(0).to_i64() + by; a.first_lane.insert(key, std.num.max(0, now).to_u64()) }
+        .Nav { act, v, nav } => { a.give(.Value { act, v: v.clone() }); if nav.from_key { cmds.focus(nav.target) } }
+        .Menu { key, rect } => {
+            a.menu_at = rect
+            let was = a.menu_of == key && a.menu_open(key)
+            a.shut_menus(key)
+            a.menu_of = if was { 0 } else { key }
+            a.give(.Menu { key, open: !was })
+        }
+        .Shut { key } => { a.menu_of = 0; a.give(.Menu { key, open: false }) }
+        // What stands in a menu is there while it is open: so first the press.
+        .Chosen { act } => { a.menu_of = 0; a.give(.Do { act, given: [] }); a.shut_menus(0); a.old = true }
+        .Toast { key } => for x in a.pic.notices.clone() { if "${x.id}" == key { a.give(.Dismiss { id: x.id }) } }
+        .Tip { text, rect } => a.tip = .Some((text.clone(), rect))
+        .NoTip => a.tip = .None
+        .Beside => {}
+        .Left { key } => for i in 0..a.picks.len() {
+            if a.picks[i].key != key || !a.picks[i].left { continue }
+            a.picks[i].left = false
+            a.picks[i].typed = false
+            if a.picks[i].state.overlay.open && a.palette(key) == 0 { let _ = a.picks[i].state.apply(.Dismiss, mut cmds) }
+        }
+        .Keys { key, bytes } => a.give(.Keys { key, bytes: bytes.clone() })
+        .Roll { key, by } => a.give(.Roll { key, by })
+        .Paste { key } => a.rt.want.push(.Paste { key })
+        .LogFind { key, text } => { let m = a.eye(key); a.eyes[m].find = text.clone(); a.eyes[m].top = -1 }
+        .LogWrap { key } => { let m = a.eye(key); a.eyes[m].wraps = !a.eyes[m].wraps }
+        .LogTo { key, top } => { let m = a.eye(key); a.eyes[m].top = top; a.eyes[m].y = 0.0 }
+        .LogBy { key, by, last } => a.log_by(key, by, last)
+        .LogCopy { key } => a.log_copy(key)
+        .Sight { key, zoom, x, y } => { let m = a.eye(key); a.eyes[m].zoom = zoom; a.eyes[m].x = x; a.eyes[m].y = y }
+        .Near { key } => a.near = key
+        .Far { key } => if a.near == key { a.near = 0 }
+        .Carry { key, grows, act, at, around, event } => a.carries(key, grows, act, at, around, event)
+        .Look { left } => if !a.look_at(mut cmds) && left > 0 { cmds.after(std.time.millis(100), .Look { left: left - 1 }) }
+    }
+    // What a press opens elsewhere comes later.
+    if a.out.len() > given && a.pressed > 0 && a.pressed_at == a.rt.now { cmds.after(std.time.millis(100), .Look { left: 20 }) }
+    if a.rt.dirty || a.old { a.renew(); let _ = a.look_at(mut cmds) }
+}
+
+/// The text of the clipboard. A program that asks for it gets marks around it, and then does not take a line for typed.
+pub fn App.pasted(mut a: App, key: u64, bytes: [u8]) {
+    let i = a.pic.node_of(key)
+    if i > 0 { a.give(.Keys { key, bytes: paste_bytes(bytes, happ.truthy(a.pic.get(i, "paste_marks"))) }) }
+}
+
+/// Answers and events for the happ of this window.
+pub fn App.reply(mut a: App, id: u64, body: std.Result<str, str>) { a.rt.reply(id, body) }
+
+pub fn App.heard(mut a: App, id: u64, event: str, data: str) { a.rt.heard(id, event, data) }
+
+pub fn App.stream_open(mut a: App, id: u64) { a.rt.stream_open(id) }
+
+pub fn App.stream_end(mut a: App, id: u64, why: str) { a.rt.stream_end(id, why) }
+
+priv fn App.menu_open(a: App, key: u64) -> bool { for o in a.pic.overs { if a.pic.nodes[o].el == .Menu && a.pic.nodes[o].key == key { return true } }; false }
+
+/// Shuts the open menus but this one.
+priv fn App.shut_menus(mut a: App, but: u64) {
+    let open: Vec<u64> = []
+    for o in a.pic.overs { if a.pic.nodes[o].el == .Menu && a.pic.nodes[o].key != but { open.push(a.pic.nodes[o].key) } }
+    for key in open { a.give(.Menu { key, open: false }) }
+}
+
+/// How this log or graph is looked at, kept from now on.
+fn App.eye(mut a: App, key: u64) -> u64 {
+    for i in 0..a.eyes.len() { if a.eyes[i].key == key { return i } }
+    if a.eyes.len() > 200 { let _ = try a.eyes.remove(0) }
+    a.eyes.push(Eye { key })
+    a.eyes.len() - 1
+}
+
+/// The same, to look at only.
+fn App.eye_of(a: App, key: u64) -> Eye { for e in a.eyes { if e.key == key { return e.clone() } }; Eye { key } }
+
+/// A component under the pointer goes with it, and stays where it is dropped until its layout says something.
+priv fn App.carries(mut a: App, key: u64, grows: bool, act: u64, at: ui.Rect, around: ui.Size, e: ui.DragEvent) {
+    if e.kind == .Cancel { a.carry = .None; return }
+    let (dx, dy) = (e.x - e.start_x, e.y - e.start_y)
+    let r = at
+    if grows { r.w = std.f32.clamp(at.w + dx, 80.0, std.f32.max(80.0, around.w - at.x)); r.h = std.f32.clamp(at.h + dy, 60.0, std.f32.max(60.0, around.h - at.y)) }
+    else { r.x = std.f32.clamp(at.x + dx, 0.0, std.f32.max(0.0, around.w - at.w)); r.y = std.f32.clamp(at.y + dy, 0.0, std.f32.max(0.0, around.h - 40.0)) }
+    if e.kind != .End { if a.carry is .Some(_) || std.f32.abs(dx) + std.f32.abs(dy) >= 4.0 { a.carry = .Some(Carry { key, at: r, was: at }) }; return }
+    // Pressed and not moved.
+    if a.carry is .None { return }
+    a.carry = .Some(Carry { key, at: r, was: at, dropped: std.num.max(1i64, a.rt.now) })
+    if act > 0 { a.give(.Do { act, given: [("x", part(r.x, around.w)), ("y", part(r.y, around.h)), ("width", part(r.w, around.w)), ("height", part(r.h, around.h))] }) }
+}
+
+/// `x` as a part of `of`, as JSON.
+priv fn part(x: f32, of: f32) -> str { "${std.f64.round(x.to_f64() / std.f64.max(1.0, of.to_f64()) * 10000.0) / 10000.0}" }
+
+/// What just opened gets the keys: the search of a palette, the field with `focus=true` of a panel; and what `focus` asks for. Whether something did.
+priv fn App.look_at(mut a: App, mut cmds: ui.Cmds<Msg>) -> bool {
+    let now: Vec<u64> = []
+    let asked = a.focus != a.pic.focus
+    let did = false
+    a.focus = a.pic.focus
+    for o in a.pic.overs {
+        let n = a.pic.nodes[o]
+        now.push(n.key)
+        let fresh = true
+        for k in a.opened { if k == n.key { fresh = false } }
+        if !fresh && !asked { continue }
+        let id = ui.key("root").child("o${n.key}")
+        if n.el == .Palette { cmds.focus(hero.command_query_id(id)); did = true; continue }
+        if a.field_of(o, id.child("place").child("panel").child("form")) is .Some(f) { cmds.focus(f); did = true }
+    }
+    a.opened = move now
+    did
+}
+
+/// The first field with `focus=true` below `i`.
+priv fn App.field_of(a: App, i: u64, at: ui.Id) -> Option<ui.Id> {
+    let c = a.pic.nodes[i].first
+    while c > 0 {
+        let id = at.index(a.pic.nodes[c].key)
+        if a.pic.nodes[c].el == .TextInput && happ.truthy(a.pic.get(c, "focus")) { return .Some(id.child("text").child("edit")) }
+        if a.field_of(c, id) is .Some(f) { return .Some(f) }
+        c = a.pic.nodes[c].next
+    }
+    .None
+}
+
+// ---- the native controls ----
+
+/// Gives each control its state, and what the happ says now.
+priv fn App.sync(mut a: App) {
+    let g = a.gen
+    for i in 1..a.pic.nodes.len() {
+        match a.pic.nodes[i].el {
+            .Select => a.sync_pick(i, g)
+            .Palette => a.sync_palette(i, g)
+            .TextArea => {
+                let key = a.pic.nodes[i].key
+                let text = a.pic.text(i, "value")
+                let at = a.areas.len()
+                for k in 0..a.areas.len() { if a.areas[k].key == key { at = k } }
+                if at == a.areas.len() { a.areas.push(Area { key, state: hero.TextAreaState.new(text.clone()) }) }
+                else if a.areas[at].state.value() != text { a.areas[at].state = hero.TextAreaState.new(text.clone()) }
+                a.areas[at].seen = g
+            }
+            .DateInput => {
+                let key = a.pic.nodes[i].key
+                let text = a.pic.text(i, "value")
+                let at = a.days.len()
+                for k in 0..a.days.len() { if a.days[k].key == key { at = k } }
+                let day = hero.core.DateValue.parse(if text == "" { happ.iso(a.rt.today()) } else { text.clone() }) ?? hero.core.DateValue.epoch()
+                if at == a.days.len() { a.days.push(Day { key, now: text.clone(), state: hero.DatePickerState.single(day) }) }
+                else if a.days[at].now != text { a.days[at].now = text.clone(); a.days[at].state = hero.DatePickerState.single(day) }
+                a.days[at].seen = g
+            }
+            .Chart | .Spark => a.sync_graph(i, g)
+            .Dag => {
+                // Another one is looked for: it is shown again.
+                let m = a.eye(a.pic.nodes[i].key)
+                let focus = a.pic.text(i, "focus")
+                if a.eyes[m].find != focus { a.eyes[m].find = focus; a.eyes[m].zoom = 0.0 }
+            }
+            .Inside | .Terminal => a.sync_spot(a.pic.nodes[i].key, g)
+            _ => {}
+        }
+    }
+    for k in 0..a.guests.len() { if a.guests[k].id == "" { a.sync_spot(0, g) } }
+    // What was carried is where the layout says, as soon as that is another place.
+    if a.carry is .Some(c) { if c.dropped > 0 { let i = a.pic.node_of(c.key); if i == 0 || place_of(a, i, c.was) != c.was { a.carry = .None } } }
+    let k = 0
+    while k < a.spots.len() { if a.spots[k].seen == g { k += 1 } else { let _ = try a.spots.remove(k) } }
+    a.picks.retain { x => x.seen == g }
+    a.areas.retain { x => x.seen == g }
+    a.days.retain { x => x.seen == g }
+    a.graphs.retain { x => x.seen == g }
+}
+
+priv fn App.sync_spot(mut a: App, key: u64, g: u64) {
+    for k in 0..a.spots.len() { if a.spots[k].key == key { a.spots[k].seen = g; return } }
+    a.spots.push(Spot { key, w: std.sync.Atomic.new(0u32), h: std.sync.Atomic.new(0u32), seen: g })
+}
+
+/// Where a component stands and how large it is, by what its layout says; `other` for what that does not say.
+fn place_of(a: App, i: u64, other: ui.Rect) -> ui.Rect {
+    let k = a.looks[i]
+    ui.Rect.new(if k.put { k.x } else { other.x }, if k.put { k.y } else { other.y }, if k.w > 0.0 { k.w } else { other.w }, if k.h > 0.0 { k.h } else { other.h })
+}
+
+/// The open palette with this key, or 0.
+priv fn App.palette(a: App, key: u64) -> u64 { for o in a.pic.overs { if a.pic.nodes[o].el == .Palette && a.pic.nodes[o].key == key { return o } }; 0 }
+
+/// The rows of a palette: `commands` are run by their id, those of `groups` as `<group>:<id>`.
+/// With a bound `query` the view looks for them itself, so here nothing is left out.
+priv fn App.sync_palette(mut a: App, i: u64, g: u64) {
+    let key = a.pic.nodes[i].key
+    let bound = a.pic.does(i, "@query") > 0
+    let query = a.pic.text(i, "query")
+    let groups = a.pic.get(i, "groups")
+    let flat = a.pic.get(i, "commands")
+    let stamp = happ.mix_text(happ.mix_text(happ.mix_text(7, a.pic.h.json(a.pic.syms, groups)), a.pic.h.json(a.pic.syms, flat)), if bound { query } else { "" })
+    let at = a.picks.len()
+    for k in 0..a.picks.len() { if a.picks[k].key == key { at = k } }
+    if at == a.picks.len() || a.picks[at].stamp != stamp {
+        let items: Vec<hero.Item> = []
+        let values: Vec<str> = []
+        let rows: Vec<Row> = []
+        let found: Vec<str> = if bound { [query.clone()] } else { [] }
+        let most = if a.pic.get(i, "max") is .Int(m) { m.to_u64() } else { 1000 }
+        for j in 0..a.pic.h.span(flat).n {
+            let x = a.pic.h.at(flat, j)
+            let it = item_of(a.pic, x, .Nil, "")
+            values.push(std.json.encode(it.key)); it.cells = found.clone(); items.push(move it); rows.push(.Run)
+        }
+        for j in 0..a.pic.h.span(groups).n {
+            let x = a.pic.h.at(groups, j)
+            let of = a.pic.word(x, "id")
+            let own = std.json.encode(of)
+            let head = a.pic.word(x, "label")
+            let error = a.pic.word(x, "error")
+            let inner = a.pic.h.field(x, a.pic.syms.find_id("items"))
+            let n = a.pic.h.span(inner).n
+            let total_name = a.pic.syms.find_id("total")
+            let total = if a.pic.h.field(x, total_name) is .Int(t) { t.to_u64() } else { n }
+            let loading_name = a.pic.syms.find_id("loading")
+            let loading = happ.truthy(a.pic.h.field(x, loading_name))
+            if head != "" { items.push(hero.Item { key: "head $j", label: head.clone(), hint: if total > 0 { "$total" } else { "" }, heading: true }); values.push("null"); rows.push(.Run) }
+            for q in 0..std.num.min(n, most) {
+                let y = a.pic.h.at(inner, q)
+                let it = item_of(a.pic, y, .Nil, "")
+                if of != "" { it.key = "$of:${it.key}" }
+                values.push(std.json.encode(it.key)); it.cells = found.clone(); items.push(move it); rows.push(.Run)
+            }
+            if error != "" { items.push(hero.Item { key: "again $j", label: error, detail: "Try again", icon: .Some(.RotateCw), cells: found.clone() }); values.push(own.clone()); rows.push(.Again) }
+            else if loading && n == 0 { items.push(hero.Item { key: "wait $j", label: "Looking…", disabled: true, cells: found.clone() }); values.push("null"); rows.push(.Run) }
+            else if total > most { items.push(hero.Item { key: "more $j", label: "${total - most} more", icon: .Some(.Ellipsis), cells: found.clone() }); values.push(own.clone()); rows.push(.More) }
+        }
+        if at == a.picks.len() { a.picks.push(Choices { key, stamp, now: "", state: hero.PickerState.new([]) }) }
+        let typed = if bound { query.clone() } else { a.picks[at].state.data.query().to_owned() }
+        let p = hero.PickerState.new(move items)
+        p.overlay = a.picks[at].state.overlay
+        if typed != "" { p.data.search(typed) }
+        a.picks[at].state = move p
+        a.picks[at].values = move values
+        a.picks[at].rows = move rows
+        a.picks[at].stamp = stamp
+    }
+    a.picks[at].state.overlay.open = true
+    a.picks[at].seen = g
+}
+
+/// The options of a choice: texts with `labels`, or records `{key, label, sub, icon}`.
+priv fn App.sync_pick(mut a: App, i: u64, g: u64) {
+    let key = a.pic.nodes[i].key
+    let options = a.pic.get(i, "options")
+    if happ.is_nil(options) { options = a.pic.get(i, "pos") }
+    let labels = a.pic.get(i, "labels")
+    let value = a.pic.text(i, "value")
+    // The view looks for what is typed itself: nothing it gives is left out here.
+    let bound = a.pic.does(i, "@text") > 0
+    let query = if bound { a.pic.text(i, "text") } else { "" }
+    let (loading, error, empty) = (happ.truthy(a.pic.get(i, "loading")), a.pic.text(i, "error"), a.pic.text(i, "empty"))
+    let stamp = happ.mix(happ.mix_text(happ.mix_text(7, a.pic.h.json(a.pic.syms, options)), "${a.pic.h.json(a.pic.syms, labels)} $query $loading $error $empty"), 1)
+    let at = a.picks.len()
+    for k in 0..a.picks.len() { if a.picks[k].key == key { at = k } }
+    if at == a.picks.len() || a.picks[at].stamp != stamp || a.picks[at].now != value {
+        let items: Vec<hero.Item> = []
+        let values: Vec<str> = []
+        for j in 0..a.pic.h.span(options).n {
+            let x = a.pic.h.at(options, j)
+            let inner = a.pic.h.field(x, a.pic.syms.find_id("items"))
+            if inner is .List(_) {
+                let head = a.pic.word(x, "label")
+                for q in 0..a.pic.h.span(inner).n { let y = a.pic.h.at(inner, q); let it = item_of(a.pic, y, .Nil, head); items.push(move it); values.push(a.pic.h.json(a.pic.syms, y)) }
+                continue
+            }
+            let l = if j < a.pic.h.span(labels).n { a.pic.h.at(labels, j) } else { happ.Val.Nil }
+            let it = item_of(a.pic, x, l, "")
+            items.push(move it)
+            values.push(a.pic.h.json(a.pic.syms, if x is .Rec(_) { a.pic.h.field(x, a.pic.syms.find_id("key")) } else { x }))
+        }
+        let rows = Vec.filled<Row>(items.len(), .Run)
+        if bound { for j in 0..items.len() { items[j].cells = [query.clone()] } }
+        if error != "" { items.push(hero.Item { key: "again", label: error, detail: "Try again", icon: .Some(.RotateCw), cells: [query.clone()] }); values.push("null"); rows.push(.Again) }
+        else if items.len() == 0 && (loading || empty != "") { items.push(hero.Item { key: "none", label: if loading { "Looking…" } else { empty.clone() }, disabled: true, cells: [query.clone()] }); values.push("null"); rows.push(.Run) }
+        if at == a.picks.len() { a.picks.push(Choices { key, stamp, now: value.clone(), state: hero.PickerState.new([]) }) }
+        let keep = if bound { query.clone() } else { a.picks[at].state.data.query().to_owned() }
+        if a.picks[at].stamp == stamp && a.picks[at].values.len() > 0 {
+            a.picks[at].state.data.selected = hero.core.SelectedKeys.from_keys([value.clone()], .Single)
+        } else {
+            let p = hero.PickerState.new(move items)
+            p.data.selected = hero.core.SelectedKeys.from_keys([value.clone()], .Single)
+            p.data.required = true
+            if keep != "" { p.data.search(keep) }
+            // Only the options are new: whether it is open and has the keys stays.
+            a.picks[at].state.data = move p.data
+            a.picks[at].values = move values
+            a.picks[at].rows = move rows
+        }
+        a.picks[at].stamp = stamp
+        a.picks[at].now = value.clone()
+    }
+    a.picks[at].seen = g
+}
+
+priv fn item_of(p: happ.Picture, x: happ.Val, label: happ.Val, group: str) -> hero.Item {
+    if !(x is .Rec(_)) { let s = p.show(x); return hero.Item { key: s.clone(), label: if happ.is_nil(label) { s } else { p.show(label) } } }
+    let k = p.word(x, "key")
+    let id = if k == "" { p.word(x, "id") } else { k }
+    let l = p.word(x, "label")
+    let sub = p.word(x, "sub")
+    let icon = p.word(x, "icon")
+    let tone = p.word(x, "tone")
+    let hint = p.word(x, "hint")
+    let state = p.word(x, "state")
+    hero.Item { key: id.clone(), label: if l == "" { id } else { l }, detail: sub, hint: if hint != "" { hint } else if state != "" { state } else { group.clone() }, icon: icon_of(icon), status: if tone == "" { .None } else { .Some(color_of(tone)) } }
+}
+
+/// `Chart rows x="at" y="cpu"`, or `series=[{y, label, tone}]`.
+priv fn App.sync_graph(mut a: App, i: u64, g: u64) {
+    let key = a.pic.nodes[i].key
+    let rows = a.pic.get(i, "pos")
+    if happ.is_nil(rows) { rows = a.pic.get(i, "data") }
+    let series = a.pic.get(i, "series")
+    let stamp = happ.mix_text(happ.mix_text(3, a.pic.h.json(a.pic.syms, rows)), a.pic.h.json(a.pic.syms, series))
+    let at = a.graphs.len()
+    for k in 0..a.graphs.len() { if a.graphs[k].key == key { at = k } }
+    if at < a.graphs.len() && a.graphs[at].stamp == stamp { a.graphs[at].seen = g; return }
+    let x = a.pic.syms.find_id(a.pic.text(i, "x"))
+    let time = happ.truthy(a.pic.get(i, "time"))
+    let cats: Vec<str> = []
+    let n = a.pic.h.span(rows).n
+    // More than one point in two pixels cannot be seen.
+    let step = std.num.max(1, n / 400)
+    let picked: Vec<u64> = []
+    for j in 0..n { if j % step == 0 || j + 1 == n { picked.push(j) } }
+    for j in picked {
+        let r = a.pic.h.at(rows, j)
+        let v = if r is .Rec(_) { a.pic.h.field(r, x) } else { happ.Val.Int(j.to_i64()) }
+        if time { let s = happ.int(v); let s = (if s > 100000000000 { s / 1000 } else { s }) + a.pic.offset; cats.push("${happ.two(s / 3600 % 24)}:${happ.two(s / 60 % 60)}") } else { cats.push(a.pic.show(v)) }
+    }
+    let lines: Vec<hero.ChartSeries> = []
+    let many = if series is .List(_) { a.pic.h.span(series).n } else { 1 }
+    for s in 0..many {
+        let d = if series is .List(_) { a.pic.h.at(series, s) } else { happ.Val.Nil }
+        let y_name = if d is .Rec(_) { a.pic.word(d, "y") } else { a.pic.text(i, "y") }
+        let y = a.pic.syms.find_id(y_name)
+        let label = if d is .Rec(_) { a.pic.word(d, "label") } else { a.pic.text(i, "label") }
+        let tone = if d is .Rec(_) { a.pic.word(d, "tone") } else { a.pic.text(i, "tone") }
+        let values: Vec<f64> = []
+        for j in picked { let r = a.pic.h.at(rows, j); values.push(happ.num(if r is .Rec(_) { a.pic.h.field(r, y) } else { r })) }
+        lines.push(hero.ChartSeries { label: if label == "" { y_name.clone() } else { label }, values: move values, line: d is .Rec(_) && happ.truthy(a.pic.h.field(d, a.pic.syms.find_id("line"))), dashed: d is .Rec(_) && happ.truthy(a.pic.h.field(d, a.pic.syms.find_id("dashed"))), color: if tone == "" { .None } else if tone == "mut" { .Some(a.theme.muted) } else { .Some(a.theme.role(color_of(tone)).color) } })
+    }
+    let unit = a.pic.text(i, "unit")
+    // Bytes are counted in the largest unit that keeps the highest value above 1.
+    let by = 1.0f64
+    if unit.starts_with("B") {
+        let most = happ.num(a.pic.get(i, "max"))
+        for l in lines { for x in l.values { most = std.f64.max(most, x) } }
+        for name in ["KB", "MB", "GB", "TB"] { if most >= by * 1024.0 { by *= 1024.0; unit = "$name${a.pic.text(i, "unit")[1..]}" } }
+        for l in 0..lines.len() { for j in 0..lines[l].values.len() { lines[l].values[j] = lines[l].values[j] / by } }
+        if at < a.graphs.len() && a.graphs[at].by != by { let _ = try a.graphs.remove(at); at = a.graphs.len() }
+    }
+    if at < a.graphs.len() { a.graphs[at].data.update(move cats, move lines); a.graphs[at].stamp = stamp; a.graphs[at].seen = g; return }
+    let data = hero.ChartData.new(move cats, move lines, .Compact)
+    if unit != "" { data = data.with_unit("", " $unit") }
+    let max = happ.num(a.pic.get(i, "max")) / by
+    if max > 0.0 { data.set_range(.Some(0.0), .Some(max)) } else if unit == "%" { data.set_range(.Some(0.0), .Some(100.0)) }
+    a.graphs.push(Graph { key, stamp, by, data: move data, state: hero.ChartState.new(), seen: g })
+}
+
+// ---- the board ----
+
+pub const CARD_GAP: f32 = 10.0
+pub const LANE_PAD: f32 = 10.0
+pub const LANE_GAP: f32 = 12.0
+
+/// The place before which a card falls, `y` below the top of the first.
+pub fn place_at(y: f32, card: f32, count: u64) -> u64 { std.num.min(count, (std.f32.max(0.0, y + CARD_GAP * 0.5) / (card + CARD_GAP)).to_u64()) }
+
+/// The lane and the height in it at which a card would fall. Cards have one height, lanes one top.
+pub fn fall(e: ui.DragEvent, lane: u64, place: u64, lanes: u64, card: f32) -> (u64, f32) {
+    let wide = e.rect.w + LANE_PAD * 2.0 + LANE_GAP
+    let steps = std.f32.floor((e.x - e.rect.x + LANE_PAD) / wide).to_i64()
+    (std.num.clamp(lane.to_i64() + steps, 0, lanes.to_i64() - 1).to_u64(), e.y - (e.rect.y - place.to_f32() * (card + CARD_GAP)))
+}
+
+priv fn App.drag(mut a: App, board: u64, lane: u64, place: u64, key: u64, act: u64, tap: u64, e: ui.DragEvent) {
+    if e.kind == .Cancel { a.held = .None; return }
+    let at: u64 = 0
+    for i in 1..a.pic.nodes.len() { if a.pic.nodes[i].key == board && a.pic.nodes[i].el == .Board { at = i } }
+    if at == 0 { return }
+    let columns = a.pic.get(at, "columns")
+    let lanes = a.pic.h.span(columns).n
+    let (to, y) = fall(e, lane, place, lanes, card_height(a.pic, at))
+    if e.kind == .End {
+        // Pressed and not moved: a click.
+        if a.held.take() is .None { if tap > 0 { a.give(.Value { act: tap, v: a.sid_of(key) }) }; return }
+        a.place(board, key, act, to.to_i64(), place_at(y, card_height(a.pic, at), 100000))
+        return
+    }
+    // A press that trembles is still a press.
+    if a.held is .None && std.f32.abs(e.x - e.start_x) + std.f32.abs(e.y - e.start_y) < 6.0 { return }
+    a.held = .Some(Held { key, x: e.rect.x + e.x - e.start_x, y: e.rect.y + e.y - e.start_y, w: e.rect.w, lane: to })
+}
+
+/// The key of the row that a card shows, as JSON.
+priv fn App.sid_of(a: App, card: u64) -> str {
+    for i in 1..a.pic.nodes.len() { if a.pic.nodes[i].key == card { return a.pic.h.json(a.pic.syms, a.pic.get(i, "sid")) } }
+    "null"
+}
+
+/// Tells the happ that a card goes to lane `to`, before the card that is at `where` now.
+priv fn App.place(mut a: App, board: u64, key: u64, act: u64, to: i64, where: u64) {
+    let sid = a.sid_of(key)
+    let columns: happ.Val = .Nil
+    for i in 1..a.pic.nodes.len() {
+        if a.pic.nodes[i].key == board && a.pic.nodes[i].el == .Board { columns = a.pic.get(i, "columns") }
+    }
+    if to < 0 || to >= a.pic.h.span(columns).n.to_i64() { return }
+    a.give(.Do { act, given: [("key", sid), ("column", a.pic.h.json(a.pic.syms, a.pic.h.at(columns, to.to_u64()))), ("position", "$where")] })
+}
+
+pub fn card_height(p: happ.Picture, board: u64) -> f32 { let h = happ.num(p.get(board, "card_h")).to_f32(); if h > 0.0 { h } else { 104.0 } }

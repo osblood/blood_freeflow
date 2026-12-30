@@ -1,0 +1,235 @@
+/// `Terminal sid wire="pty"`: a shell of hero_proc. Its output comes on a stream, what is typed goes in calls.
+/// Here is all of it but the window: the screen as cells, what is asked, and what is told.
+namespace happ
+
+pub struct Term {
+    pub key: u64
+    pub vt: Vt
+    pub seen: u64 = 0
+    /// How many rows up in the past it shows.
+    pub back: u64 = 0
+    pub over: bool = false
+    pub trouble: str = ""
+    /// Columns and rows that fit where it is drawn, 0 while nobody said.
+    priv cols: u64 = 0
+    priv rows: u64 = 0
+    priv name: str
+    priv service: str
+    priv pty: bool
+    priv stream: u64 = 0
+    priv again: i64 = 0
+    /// The calls that are under way, and what each is for.
+    priv calls: Vec<(u64, Ask)> = []
+    priv attach: str = ""
+    priv epoch: str = ""
+    priv born: str = ""
+    priv seq: i64 = 0
+    priv from: str = "0"
+    priv waiting: Vec<u8> = []
+    priv sent_cols: u64 = 0
+    priv sent_rows: u64 = 0
+    priv title: str = ""
+}
+
+@derive(Copy, Eq)
+priv enum Ask { Attach, Write, Size }
+
+/// Keeps a screen for each terminal that shows, and lets go of the others.
+fn Rt.sync_terms(mut rt: Rt) {
+    let g = rt.gen
+    for i in 1..rt.nodes.len() {
+        if rt.nodes[i].el != .Terminal || rt.unseen(i) { continue }
+        let key = rt.nodes[i].key
+        let name = rt.text(i, "pos")
+        if name == "" { name = rt.text(i, "name") }
+        let at = rt.terms.len()
+        for k in 0..rt.terms.len() { if rt.terms[k].key == key && rt.terms[k].name == name { at = k } }
+        if at == rt.terms.len() {
+            let service = rt.text(i, "service")
+            rt.terms.push(Term { key, vt: Vt.new(80, 24), name, service: if service == "" { "hero_proc" } else { service }, pty: rt.text(i, "wire") == "pty" })
+            rt.term_opens(at)
+        }
+        rt.terms[at].seen = g
+    }
+    let k: u64 = 0
+    while k < rt.terms.len() {
+        if rt.terms[k].seen == g { k += 1; continue }
+        if rt.terms[k].stream > 0 { rt.want.push(.Leave { id: rt.terms[k].stream }) }
+        if rt.terms[k].attach != "" { let p = "{\"req\":{\"sid\":${in_json(rt.terms[k].name)},\"attachment_id\":${in_json(rt.terms[k].attach)}}}"; let _ = rt.term_call(k, "pty_detach", p) }
+        let _ = try rt.terms.remove(k)
+    }
+}
+
+/// Whether it stands in something that does not show.
+priv fn Rt.unseen(rt: Rt, i: u64) -> bool {
+    let c = i
+    while c > 0 { if truthy(rt.get(c, "hidden")) || rt.text(c, "style").replace(" ", "").contains("display:none") { return true }; c = rt.nodes[c].up }
+    false
+}
+
+fn in_json(s: str) -> str { std.json.encode(s) }
+
+priv fn Rt.term_opens(mut rt: Rt, k: u64) {
+    let id = rt.id()
+    rt.terms[k].stream = id
+    rt.terms[k].again = 0
+    let name = quote(rt.terms[k].name)
+    let pty = rt.terms[k].pty
+    rt.want.push(.Follow { id, service: rt.terms[k].service.clone(), domain: if pty { "pty" } else { "terminal" }, args: if pty { "sid=$name&from=${rt.terms[k].from}" } else { "name=$name&ansi=1&replay=1" } })
+    if pty && rt.terms[k].attach == "" { rt.term_attach(k) }
+}
+
+priv fn Rt.term_attach(mut rt: Rt, k: u64) {
+    for (_, what) in rt.terms[k].calls { if what == .Attach { return } }
+    let id = rt.term_call(k, "pty_attach", "{\"req\":{\"sid\":${in_json(rt.terms[k].name)},\"role\":\"writer\"}}")
+    rt.terms[k].calls.push((id, .Attach))
+}
+
+priv fn Rt.term_call(mut rt: Rt, k: u64, method: str, params: str) -> u64 {
+    let id = rt.id()
+    rt.want.push(.Call { id, service: rt.terms[k].service.clone(), domain: if rt.terms[k].pty { "pty" } else { "terminal" }, method: method.clone(), params: params.clone() })
+    id
+}
+
+/// Bytes that somebody typed.
+pub fn Rt.term_types(mut rt: Rt, key: u64, bytes: Vec<u8>) {
+    for k in 0..rt.terms.len() {
+        if rt.terms[k].key != key || rt.terms[k].over { continue }
+        if rt.terms[k].back > 0 { rt.terms[k].back = 0; rt.dirty = true }
+        for b in bytes { rt.terms[k].waiting.push(b) }
+        rt.term_sends(k)
+    }
+}
+
+/// How many columns and rows there is room for.
+pub fn Rt.term_fits(mut rt: Rt, key: u64, cols: u64, rows: u64) {
+    if cols < 2 || rows < 2 || cols > 1000 || rows > 1000 { return }
+    for k in 0..rt.terms.len() { if rt.terms[k].key == key { rt.terms[k].cols = cols; rt.terms[k].rows = rows } }
+}
+
+pub fn Rt.term_rolls(mut rt: Rt, key: u64, by: i64) {
+    for k in 0..rt.terms.len() {
+        if rt.terms[k].key != key { continue }
+        rt.terms[k].back = std.num.max(0i64, std.num.min(rt.terms[k].back.to_i64() + by, rt.terms[k].vt.past.len().to_i64())).to_u64()
+        rt.dirty = true
+    }
+}
+
+priv fn Rt.term_sends(mut rt: Rt, k: u64) {
+    if rt.terms[k].waiting.len() == 0 { return }
+    // One after the other, so that the letters keep their order.
+    for (_, what) in rt.terms[k].calls { if what == .Write { return } }
+    if rt.terms[k].pty && rt.terms[k].attach == "" { rt.term_attach(k); return }
+    let bytes: Vec<u8> = std.mem.take(mut rt.terms[k].waiting)
+    let data = std.enc.base64_str(bytes, .Standard)
+    let name = in_json(rt.terms[k].name)
+    let params = "{\"req\":{\"name\":$name,\"data_b64\":\"$data\"}}"
+    if rt.terms[k].pty {
+        rt.terms[k].seq += 1
+        params = "{\"req\":{\"sid\":$name,\"attachment_id\":${in_json(rt.terms[k].attach)},\"writer_epoch\":${in_json(rt.terms[k].epoch)},\"incarnation\":${in_json(rt.terms[k].born)},\"batches\":[{\"seq\":\"${rt.terms[k].seq}\",\"data_b64\":\"$data\"}]}}"
+    }
+    let id = rt.term_call(k, if rt.terms[k].pty { "pty_write" } else { "terminal_write" }, params)
+    rt.terms[k].calls.push((id, .Write))
+}
+
+/// Tells the shell how large it is drawn, and opens a stream again that broke.
+fn Rt.term_tick(mut rt: Rt) {
+    for k in 0..rt.terms.len() {
+        if rt.terms[k].again > 0 && rt.now >= rt.terms[k].again { rt.term_opens(k) }
+        let (cols, rows) = (rt.terms[k].cols, rt.terms[k].rows)
+        if cols < 2 || rows < 2 || rt.terms[k].over { continue }
+        if cols != rt.terms[k].vt.cols || rows != rt.terms[k].vt.rows { rt.terms[k].vt.resize(cols, rows); rt.dirty = true }
+        if rt.terms[k].sent_cols == cols && rt.terms[k].sent_rows == rows || rt.terms[k].pty && rt.terms[k].attach == "" { continue }
+        rt.terms[k].sent_cols = cols
+        rt.terms[k].sent_rows = rows
+        let name = in_json(rt.terms[k].name)
+        let params = if rt.terms[k].pty { "{\"req\":{\"sid\":$name,\"attachment_id\":${in_json(rt.terms[k].attach)},\"writer_epoch\":${in_json(rt.terms[k].epoch)},\"after_seq\":\"0\",\"cols\":$cols,\"rows\":$rows}}" } else { "{\"req\":{\"name\":$name,\"cols\":$cols,\"rows\":$rows}}" }
+        let id = rt.term_call(k, if rt.terms[k].pty { "pty_resize" } else { "terminal_resize" }, params)
+        rt.terms[k].calls.push((id, .Size))
+    }
+}
+
+/// Whether the answer was for a terminal.
+fn Rt.term_reply(mut rt: Rt, id: u64, body: std.Result<str, str>) -> bool {
+    for k in 0..rt.terms.len() {
+        for j in 0..rt.terms[k].calls.len() {
+            let (own, what) = rt.terms[k].calls[j]
+            if own != id { continue }
+            let _ = try rt.terms[k].calls.remove(j)
+            rt.term_answer(k, what, body)
+            rt.dirty = true
+            return true
+        }
+    }
+    false
+}
+
+priv fn Rt.term_answer(mut rt: Rt, k: u64, what: Ask, body: std.Result<str, str>) {
+    let text = match body { .Ok(t) => t.clone(), .Err(e) => { rt.terms[k].trouble = e.clone(); return } }
+    let v = rt.h.parse(mut rt.p.syms, text) ?? Val.Nil
+    let error = rt.h.field(v, rt.names.error)
+    let got = rt.h.field(v, rt.names.result)
+    if !is_nil(error) {
+        // The keyboard was given to somebody else, or was not used for long: it is asked for once more with the next key.
+        rt.terms[k].attach = ""
+        rt.terms[k].trouble = rt.word_of(error, "message")
+        return
+    }
+    match what {
+        .Attach => {
+            rt.terms[k].attach = rt.word_of(got, "attachment_id")
+            rt.terms[k].epoch = rt.word_of(got, "writer_epoch")
+            rt.terms[k].born = rt.word_of(got, "incarnation")
+            let s: Option<i64> = try std.text.parse_i64(rt.word_of(got, "applied_seq"))
+            rt.terms[k].seq = s.unwrap_or(0)
+            rt.terms[k].sent_cols = 0
+            rt.terms[k].trouble = if rt.word_of(got, "role") == "writer" { "" } else { "Another window has the keyboard of this shell" }
+        }
+        .Write => rt.terms[k].trouble = ""
+        .Size => {}
+    }
+    rt.term_sends(k)
+}
+
+priv fn Rt.term_of(rt: Rt, id: u64) -> Option<u64> { for k in 0..rt.terms.len() { if rt.terms[k].stream == id { return .Some(k) } }; .None }
+
+/// Whether the event was for a terminal.
+fn Rt.term_heard(mut rt: Rt, id: u64, event: str, data: str) -> bool {
+    let k = rt.term_of(id) ?? { return false }
+    let v = rt.h.parse(mut rt.p.syms, data) ?? Val.Nil
+    match event {
+        "term.output" => { let s = rt.word_of(v, "text"); rt.terms[k].vt.feed(std.bytes.of_str(s)) }
+        "pty.output" => {
+            let bytes = std.enc.base64_decode_vec(std.bytes.of_str(rt.word_of(v, "data_b64")), .Standard) ?? []
+            let from: Option<i64> = try std.text.parse_i64(rt.word_of(v, "from"))
+            rt.terms[k].from = "${from.unwrap_or(0) + bytes.len().to_i64()}"
+            rt.terms[k].vt.feed(bytes)
+        }
+        "term.exit" | "pty.exit" => { rt.terms[k].over = true; rt.term_tells(k, "@exit", "") }
+        _ => return true
+    }
+    if rt.terms[k].vt.title != rt.terms[k].title { rt.terms[k].title = rt.terms[k].vt.title.clone(); let t = rt.terms[k].title.clone(); rt.term_tells(k, "@title", t) }
+    rt.dirty = true
+    true
+}
+
+priv fn Rt.term_tells(mut rt: Rt, k: u64, event: str, title: str) {
+    for i in 1..rt.nodes.len() {
+        if rt.nodes[i].key != rt.terms[k].key { continue }
+        let act = rt.does(i, event)
+        let (name, s) = (rt.p.syms.id("title"), rt.str(title))
+        if act > 0 { rt.fire(act, [(name, s)]) }
+        return
+    }
+}
+
+/// Whether the stream that ended was that of a terminal.
+fn Rt.term_end(mut rt: Rt, id: u64) -> bool {
+    let k = rt.term_of(id) ?? { return false }
+    rt.terms[k].stream = 0
+    if rt.terms[k].over { return true }
+    rt.terms[k].again = rt.now + 2000
+    // The other wire says all that it kept once more.
+    if !rt.terms[k].pty { let (c, r) = (rt.terms[k].vt.cols, rt.terms[k].vt.rows); rt.terms[k].vt = Vt.new(c, r) }
+    true
+}

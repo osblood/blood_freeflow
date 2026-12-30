@@ -1,0 +1,104 @@
+/// `Inside id`: a component in its place, with what moves and closes it while the pointer is on it. And `x=` and `y=` in a `Stack`.
+namespace happ_draw
+
+/// How large the component is in which this node stands, as it is told.
+fn around_of(a: App, i: u64) -> ui.Size {
+    let up = a.pic.nodes[i].up
+    while up > 0 {
+        if a.pic.nodes[up].el == .Inside { return size_of_spot(a, a.pic.nodes[up].key) }
+        up = a.pic.nodes[up].up
+    }
+    if a.of[i] > 0 && a.has_spot(0) { return size_of_spot(a, 0) }
+    ui.Size { w: a.rt.wide.to_f32(), h: a.rt.tall.to_f32() }
+}
+
+priv fn size_of_spot(a: App, key: u64) -> ui.Size {
+    for k in 0..a.spots.len() { if a.spots[k].key == key { let (w, h) = a.spots[k].size(); return ui.Size { w: w.to_f32(), h: h.to_f32() } } }
+    ui.Size { w: 1.0, h: 1.0 }
+}
+
+/// Where the component is carried now, when it is this one.
+fn carried_to(a: App, i: u64) -> Option<ui.Rect> { if a.carry is .Some(c) { if c.key == a.pic.nodes[i].key { return .Some(c.at) } }; .None }
+
+/// The children of a `Stack`: over each other, or each at its point.
+fn heap(a: App, n: Vec<f32>, i: u64, w: f32, tall: bool, mut v: ui.View<Msg>) {
+    let c = a.pic.nodes[i].first
+    while c > 0 {
+        let k = a.looks[c]
+        if k.put && !k.hidden {
+            let r = carried_to(a, c) ?? ui.Rect.new(k.x, k.y, if k.w > 0.0 { k.w } else if k.share > 0.0 { w * k.share } else { std.f32.max(1.0, w - k.x) }, 0.0)
+            let (x, y) = (std.f32.max(0.0, r.x), std.f32.max(0.0, r.y))
+            // The room before it is not of it: what lies under that can be pressed.
+            let g = v.open_col_ix(a.pic.nodes[c].key, ui.Box { w: .Fixed(x + r.w), pad: ui.Insets { left: x, top: y }, style: v.style(ui.Style { blocks_input: false }) })
+            one(a, n, c, r.w, false, mut v)
+            v.end(move g)
+        } else if !k.hidden { one(a, n, c, set_width(k, w), tall && (k.grow || k.h < 0.0 || k.scroll && k.max_h == 0.0), mut v) }
+        c = a.pic.nodes[c].next
+    }
+}
+
+/// Whether a component takes the height it gets, as a page does, and scrolls by itself.
+priv fn fills(a: App, i: u64, deep: u64) -> bool {
+    let c = a.pic.nodes[i].first
+    while c > 0 {
+        let k = a.looks[c]
+        if k.scroll || k.grow || k.h < 0.0 || (match a.pic.nodes[c].el { .Scroll | .Terminal | .Inside => true, _ => false }) || deep > 0 && fills(a, c, deep - 1) { return true }
+        c = a.pic.nodes[c].next
+    }
+    false
+}
+
+fn inside(a: App, n: Vec<f32>, i: u64, wide: f32, tall: bool, mut v: ui.View<Msg>) {
+    let t = a.theme
+    let k = a.looks[i]
+    let key = a.pic.nodes[i].key
+    let around = around_of(a, i)
+    let to = carried_to(a, i)
+    let w = if to is .Some(r) { r.w } else { wide }
+    let high = if to is .Some(r) { if k.h > 0.0 || r.h != place_of(a, i, r).h { r.h } else { k.h } } else { k.h }
+    a.spot(key, w, if high > 0.0 { high } else { around.h })
+    let (moves, grows, shuts) = (happ.truthy(a.pic.get(i, "movable")), happ.truthy(a.pic.get(i, "resizable")), happ.truthy(a.pic.get(i, "closable")))
+    let near = a.near == key || to is .Some(_)
+    let edge: Option<ui.Color> = if near && (moves || grows || shuts) { .Some(hero.ink(if to is .Some(_) { t.accent } else { t.border })) } else { .None }
+    let size: ui.Sizing = if high > 0.0 { .Fixed(high) } else if tall { .Fill } else { .Hug }
+    let g = v.open_stack("i$key", ui.Box { w: .Fixed(w), h: size, style: v.style(ui.Style { clip_children: high > 0.0, radius: if high > 0.0 { t.capped(t.radius * 3.0) } else { 0.0 } }) })
+    if (high > 0.0 || tall) && !fills(a, i, 3) { let q = v.open_scroll("s$key", ui.Box { w: .Fixed(w), h: if high > 0.0 { .Fixed(high) } else { .Fill } }); stacked(a, n, i, w, false, mut v); v.end(move q) }
+    else { let q = v.open_col("c$key", ui.Box { w: .Fixed(w), h: size }); stacked(a, n, i, w, high > 0.0 || tall, mut v); v.end(move q) }
+    if edge is .Some(c) {
+        // What stands around it now, for who drags: `x` and `y` of the layout, or where nothing says so, the corner.
+        let place = place_of(a, i, ui.Rect.new(0.0, 0.0, wide, if k.h > 0.0 { k.h } else { 200.0 }))
+        let free = v.style(ui.Style { blocks_input: false })
+        v.row("edge", ui.Box { w: .Fixed(w), h: if high > 0.0 { .Fixed(high) } else { .Fill }, style: v.style(ui.Style { border: .Some(c), border_w: 1.0, radius: t.capped(t.radius * 3.0), blocks_input: false }) }) { mut _v => () }
+        if moves || shuts {
+            v.row("top", ui.Box { w: .Fixed(w), pad: ui.Insets.all(6.0), justify: .End, style: free }) { mut v =>
+                v.row("bar", ui.Box { h: .Fixed(26.0), gap: 2.0, pad: sides(4.0, 0.0), align: .Center, style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), border: .Some(hero.ink(t.border)), border_w: 1.0, radius: 13.0 }) }) { mut v =>
+                    if moves {
+                        v.row("move", ui.Box { w: .Fixed(24.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.surface_hover())), radius: 11.0 }) }) { mut v => hero.hero_icon(mut v, "i", .GripVertical, 14.0, t.muted, "") }
+                        let act = a.pic.does(i, "@moved")
+                        v.on_drag { event => .Some(.Carry { key, grows: false, act, at: place, around, event }) }
+                        v.describe_label("Move")
+                    }
+                    if shuts {
+                        v.row("shut", ui.Box { w: .Fixed(24.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(hero.ink(t.surface_hover())), radius: 11.0 }) }) { mut v => hero.hero_icon(mut v, "i", .X, 14.0, t.muted, "") }
+                        v.on_click(.Do { act: a.pic.does(i, "@closed") })
+                        v.describe_click_label("Close")
+                    }
+                }
+            }
+        }
+        if grows {
+            v.col("low", ui.Box { w: .Fixed(w), h: if high > 0.0 { .Fixed(high) } else { .Fill }, justify: .End, align: .End, style: free }) { mut v =>
+                v.row("size", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(hero.ink(t.surface)), hover_bg: .Some(hero.ink(t.surface_hover())), radius: 11.0 }) }) { mut v => hero.hero_icon(mut v, "i", .Maximize2, 13.0, t.muted, "") }
+                let act = a.pic.does(i, "@moved")
+                v.on_drag { event => .Some(.Carry { key, grows: true, act, at: place, around, event }) }
+                v.describe_label("Resize")
+            }
+        }
+    }
+    v.end(move g)
+    if !moves && !grows && !shuts { return }
+    let here = a.near == key
+    v.on_input_masked(ui.InputMask.empty().with(.Move).with(.Leave).with(.Cancel)) { move e =>
+        match e.kind { .Move => if here { .Pass } else { .Send(.Near { key }) }, .Leave | .Cancel => if here { .Send(.Far { key }) } else { .Pass }, _ => .Pass }
+    }
+}

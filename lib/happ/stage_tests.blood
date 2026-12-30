@@ -1,0 +1,420 @@
+/// Pictures, deeds, states and stages: a person at a window somewhere else.
+namespace happ
+
+priv const NOW: i64 = 1798761600000
+
+priv fn folder_of(about: str, view: str) -> Folder { open_texts([Text { path: "happ.otoml", text: about.clone() }, Text { path: "views/main.hview", text: view.clone() }]) }
+
+priv fn faults(p: Prog) -> str { let out = ""; for x in p.problems { out.push("${x.file}:${x.line} ${x.text}; ") }; out }
+
+priv fn alone(view: str) -> Rt {
+    let f = folder_of("title = \"T\"", view)
+    let rt = Rt.new(move f.prog, "main", NOW)
+    rt.expand()
+    rt
+}
+
+priv fn Picture.all(p: Picture) -> str {
+    let out = ""
+    for i in 1..p.nodes.len() { for w in ["pos", "value"] { let s = p.text(i, w); if s != "" { if out != "" { out.push("|") }; out.push(s) } } }
+    out
+}
+
+/// The node that says this.
+priv fn Picture.says(p: Picture, s: str) -> u64 { for i in 1..p.nodes.len() { if p.text(i, "pos") == s || p.text(i, "placeholder") == s { return i } }; 0 }
+
+priv fn Stage.press(mut s: Stage, label: str) -> str {
+    let p = s.picture()
+    let act = p.does(p.says(label), "@click")
+    assert act > 0
+    let d = Deed.decode(Deed.Do { act, given: [] }.encode()) ?? Deed.Shut
+    s.deed(d) ?? "-"
+}
+
+/// What a window has after it took a change.
+priv fn follow(mut seen: Picture, now: Picture) -> u64 {
+    let c = change(seen, now)
+    seen.apply(c) catch { std.Malformed { .. } => assert false }
+    assert seen.encode() == now.encode()
+    c.len()
+}
+
+test "ids as text" {
+    for k in [0u64, 1, 63, 64, 0xffffffffffffffff, 0x8000000000000000, 1234567890123456789] { assert key_read(key_text(k)) == k && key_text(k).len() == 11 }
+    assert key_read("") == 0 && key_read("_______-___") == 0 && key_read("a\"bcdefghij") == 0
+}
+
+test "a picture says all that is drawn, and is the same after it was sent" {
+    let rt = alone("""
+    view main "T"
+    state open: bool = true
+    state who: string = "Zoë \\"Z\\"\\n2"
+    state n: float = 1.5
+    Column gap=2
+        Text who
+        TextInput value<=>who placeholder="Name"
+        Chart [{x=1, y=n}, {x=2, y=-3}] x="x" y="y"
+        Select options=["a", "b", "c", "d", "e", "f"] value="b"
+    Drawer "Side" open=open
+        on close: set open = false
+        Button "In"
+            on click: set open = false
+    command more "More" keys="mod+k": set open = true
+    """)
+    assert faults(rt.p) == ""
+    let p = rt.picture()
+    let q = Picture.decode(p.encode())?
+    assert q.encode() == p.encode() && q.all() == p.all()
+    assert q.nodes.len() == p.nodes.len() && q.overs.len() == 1 && q.nodes[q.overs[0]].el == .Drawer && q.nodes[q.overs[0]].up == 0
+    assert q.nodes[q.says("In")].up == q.overs[0]
+    assert q.text(q.says("Name"), "value") == "Zoë \"Z\"\n2"
+    let g = q.says("Name") + 1
+    assert q.h.json(q.syms, q.get(g, "pos")) == "[{\"x\":1,\"y\":1.5},{\"x\":2,\"y\":-3}]"
+    assert q.does(q.says("In"), "@click") == rt.does(rt.overs[0] + 1, "@click")
+    // Nothing in it takes two letters in JSON but what a person wrote.
+    assert std.json.encode(p.encode()).len() < p.encode().len() + p.nodes.len() * 2 + 20
+}
+
+test "what is no picture is refused" {
+    let rt = alone("view main \"T\"\nText \"é x\"\nText \"b\"\n")
+    let good = rt.picture().encode()
+    for bad in ["", "1", "2", "10;0\n", "x${good}", "${good[0..good.len() - 3]}", good.replace("-1", "-3"), "${good}zz"] { assert (try Picture.decode(bad)) is .Err(_) }
+    for i in 0..good.len() { if good.is_char_boundary(i) { let _ = try Picture.decode("${good[0..i]}Z${good[i..good.len()]}"); let _ = try Picture.decode("${good[0..i]}") } }
+}
+
+test "only what changed goes, and only on the picture it was made from" {
+    let rt = alone("""
+    view main "T"
+    state at: int = 0
+    state extra: bool = false
+    if extra
+        Text "One more at the top"
+    Table lists.range(500).map(i, {id=i, name="Name of " + string(i), state=i == at ? "here" : "away"}) as r key=r.id page_size=0
+        Col "Name"
+            Text r.name
+        Col "State"
+            Text r.state
+    """)
+    assert faults(rt.p) == ""
+    let a = rt.picture()
+    a.seal()
+    assert a.encode().len() < 400000
+    assert change(a, rt.picture()) == ""
+    let seen = Picture.decode(a.encode())?
+    rt.insts[0].cells[0] = .Int(300)
+    rt.dirty = true
+    rt.expand()
+    let b = rt.picture()
+    assert follow(mut seen, b) < 400
+    rt.insts[0].cells[1] = .Bool(true)
+    rt.expand()
+    let c = rt.picture()
+    assert follow(mut seen, c) < 300
+    // One that was missed is told.
+    let late = Picture.decode(a.encode())?
+    assert (try late.apply(change(b, c))) is .Err(_)
+    assert late.encode() == a.encode()
+    // A long text that grows, as a log does.
+    let long = ""
+    for i in 0..2000 { long.push("line $i of the log\n") }
+    let more = "${long}and one more\n"
+    assert change_text(long, more).len() < 60
+}
+
+test "any two texts" (seed: u64) {
+    let rnd = seed | 1
+    let texts: Vec<str> = []
+    for _ in 0..2 { let s = ""; for i in 0..60 { rnd = mix(rnd, i); s.push(["a long enough line\n", "another long enough line\n", "é\n", "\n", "x", "third line, also long\n"][rnd % 6]) }; texts.push(s) }
+    let c = change_text(texts[0], texts[1])
+    assert if c == "" { texts[0] == texts[1] } else { patched(texts[0], c)? == texts[1] }
+}
+
+test "every deed is the same after it was sent" {
+    let k = 0xfedcba9876543210u64
+    let all: Vec<Deed> = [
+        .Do { act: k, given: [("x", "0.5"), ("id", "\"a\\\"b\"")] }, .Value { act: k, v: "\"é\"" }, .Text { act: k, text: "a\n\"b\"", nr: 1798761600123, hush: true }
+        .Menu { key: k, open: true }, .Shut, .Dismiss { id: 7 }, .Size { key: 0, w: 320, h: 200 }, .Keys { key: k, bytes: [27u8, 91u8, 255u8] }, .Roll { key: k, by: -3 }, .Fits { key: k, cols: 80, rows: 24 }
+        .File { act: k, path: "/a/b.txt", body: .Ok([0u8, 200u8]) }, .File { act: k, path: "c", body: .Err("no such file") }
+    ]
+    for d in all { assert Deed.decode(d.encode())? == d && d.salted(99).salted(99) == d }
+    assert all[0].is_step() && all[1].is_step() && !all[2].is_step() && all[2].is_typing() && !all[6].is_step() && all[10].is_step()
+    for bad in ["", "{}", "[]", "{\"do\":\"dance\"}"] { assert (try Deed.decode(bad)) is .Err(_) }
+}
+
+priv const LOGIN: str = """
+view main "Sign in"
+state name: string = ""
+state pin: string = ""
+state copy: string = ""
+state form: {user: string, pass: string} = {user="u", pass=""}
+state sent: string = ""
+Column
+    TextInput value<=>name placeholder="Name"
+    TextInput value<=>pin type="password" placeholder="Pin"
+        on enter: set sent = value
+    TextInput value<=>form.pass type="password" placeholder="Pass"
+    Button "Copy"
+        on click: set copy = "my pin is " + pin
+    Text (sent == "" ? "nothing" : "sent " + string(sent.size()))
+"""
+
+priv fn Picture.field(p: Picture, hint: str) -> u64 { p.change_of(p.says(hint)) }
+
+test "a password is typed over dots, and never leaves" {
+    let rt = alone(LOGIN)
+    assert faults(rt.p) == ""
+    let p = rt.picture()
+    rt.deed(.Text { act: p.field("Pin"), text: "s", nr: 5, hush: true })
+    rt.expand()
+    rt.deed(.Text { act: p.field("Pin"), text: "•ecret", nr: 6, hush: true })
+    rt.deed(.Text { act: p.field("Pass"), text: "hunter2", nr: 7, hush: true })
+    rt.deed(.Text { act: p.field("Name"), text: "Ann", nr: 8, hush: false })
+    rt.expand()
+    let p = rt.picture()
+    assert rt.show(rt.insts[0].cells[1]) == "secret"
+    assert p.text(p.says("Pin"), "value") == "••••••" && !p.encode().contains("secret") && !p.encode().contains("hunter2")
+    assert p.heard.lookup(p.field("Pin")) == .Some(6) && p.heard.lookup(p.field("Name")) == .Some(8)
+    rt.deed(.Do { act: p.does(p.says("Copy"), "@click"), given: [] })
+    rt.expand()
+    let s = rt.state()
+    assert !s.contains("secret") && !s.contains("hunter2") && s.contains("\"name\":\"Ann\"") && s.contains("\"form\":{\"user\":\"u\"}") && s.contains("\"copy\"")
+    rt.deed(.Do { act: p.does(p.says("Pin"), "@enter"), given: [] })
+    rt.expand()
+    assert rt.picture().says("sent 6") > 0
+    // Back to that state: what was left out stays as it is.
+    rt.deed(.Text { act: p.field("Name"), text: "Bob", nr: 9, hush: false })
+    rt.restore(s)
+    rt.expand()
+    assert rt.show(rt.insts[0].cells[0]) == "Ann" && rt.show(rt.insts[0].cells[1]) == "secret"
+}
+
+priv const JOBS: str = """
+view main "Jobs"
+state phase: string = "all"
+state picked = null
+state row = null
+state wide: bool = false
+query jobs = hero_proc.jobs.list(phase=phase)
+Column
+    Text ("phase " + phase)
+    Counter
+    Button "Failed"
+        on click: set phase = "failed"
+    Button "Take"
+        on click:
+            set row = jobs.value[0]
+            set picked = jobs.value[0].id
+    Table jobs.value.orValue([]) as j key=j.id search=true
+        Col "Id"
+            Text j.id
+    Text ("picked " + string(picked))
+
+component Counter()
+    state n: int = 1
+    Button "More"
+        on click: set n = n + 1
+    Text ("n is " + string(n))
+"""
+
+priv fn jobs() -> Folder { open_texts([Text { path: "happ.otoml", text: "title = \"Jobs\"" }, Text { path: "views/main.hview", text: JOBS }, Text { path: "views/other.hview", text: "view other \"Other\"\nstate n: int = 0\nText (\"other \" + string(n))\n" }]) }
+
+priv fn asks(s: Vec<(str, Want)>) -> str { let out = ""; for (p, w) in s { if w is .Call { params, .. } { out.push("$p$params ") } }; out }
+
+test "a state has the page, the states, the parts and the tables, but no answers" {
+    let s = Stage.new(NOW)
+    s.put("jobs", jobs(), "hero_proc", "", "", "")
+    s.tree("jobs", Map.new())
+    assert faults(s.pieces[0].rt.p) == ""
+    let wants = s.wants()
+    assert asks(wants) == "jobs{\"phase\":\"all\"} "
+    let (_, w) = wants[0]
+    if w is .Call { id, .. } { assert !s.by_action(id); s.reply(id, .Ok("{\"result\":[{\"id\":\"a1\",\"big\":\"answered\"},{\"id\":\"b2\"}]}")) }
+    let first = s.state("jobs")
+    assert first.starts_with("{\"page\":\"main\",\"states\":{\"phase\":\"all\",\"wide\":false},\"parts\":{") && first.contains("{\"n\":1}") && first.ends_with("\"tables\":{}}")
+    assert s.press("More") == "jobs" && s.press("Take") == "jobs"
+    let p = s.picture()
+    for i in 1..p.nodes.len() { if p.nodes[i].el == .Table { let _ = s.deed(.Text { act: p.does(i, "@find"), text: "b2", nr: 1, hush: false }) } }
+    let there = s.state("jobs")
+    assert there.contains("\"picked\":\"a1\"") && !there.contains("answered") && there.contains("\"+\":[\"row\"]") && there.contains("\"n\":2") && there.contains("\"find\":\"b2\"")
+    // Back, and nothing is asked again.
+    s.restore("jobs", first)
+    assert s.picture().says("n is 1") > 0 && s.picture().says("picked ") > 0 && s.picture().says("a1") > 0
+    assert s.wants().len() == 0
+    s.restore("jobs", there)
+    assert s.picture().says("n is 2") > 0 && s.picture().says("picked a1") > 0 && s.picture().says("a1") == 0
+    assert s.wants().len() == 0
+    // Another question is asked, and only that.
+    assert s.press("Failed") == "jobs" && asks(s.wants()) == "jobs{\"phase\":\"failed\"} "
+    // Another one that starts there.
+    s.put("jobs", jobs(), "hero_proc", there, "", "")
+    let p = s.picture()
+    assert p.says("n is 2") > 0 && p.says("picked a1") > 0
+    // By hand, and as an address.
+    s.restore("jobs", "{\"page\":\"other\",\"states\":{\"n\":4}}")
+    assert s.picture().says("other 4") > 0
+    s.restore("jobs", "main?phase=done")
+    assert s.picture().says("phase done") > 0 && s.state("jobs").contains("\"phase\":\"done\"")
+    s.restore("jobs", "nonsense {")
+}
+
+priv const FREE: str = """
+view main "Free"
+state n: int = 0
+Column
+    Button "Outer"
+        on click: set n = n + 1
+    Text ("outer " + string(n) + " " + string(ui.width) + " in " + ui.session + "/" + ui.component)
+    for c in ui.inside key c.id
+        Text (c.id + ":" + c.place + ":" + c.form + ":" + c.title + ":" + c.forms.join(","))
+        Inside c.id width=300 height=200 movable=true closable=true
+            on moved: set n = 100
+            on closed: set n = 200
+"""
+
+priv const CARD: str = """
+view main "Card"
+state n: int = 0
+state open: bool = false
+action save(n: int) = call hero_x.a.save(n=n)
+    on ok: toast ok "Saved"
+query q = hero_x.a.get(n=n)
+Button "Same"
+    on click: set n = n + 1
+Button "Save"
+    on click: save(n)
+Button "Open"
+    on click: set open = true
+Text (ui.component + " " + string(n) + " " + ui.form + " " + string(ui.width) + "x" + string(ui.height))
+Drawer ("Side of " + ui.component) open=open
+    on close: set open = false
+    Text "in the drawer"
+command keep "Save" keys="mod+s": save(n)
+"""
+
+priv fn three() -> Stage {
+    let s = Stage.new(NOW)
+    s.session = "s1"
+    s.put("top", folder_of("title = \"Free\"\nlayout = true", FREE), "blood_freeflow", "", "", "")
+    for id in ["a", "b"] { s.put(id, folder_of("title = \"Card\"\n[forms.card]\nwidth = [100, 400]\n[forms.wide]\nwidth = [401, 2000]", CARD), "hero_x", "", "at $id", "") }
+    let inside: Map<str, Vec<str>> = Map.new()
+    inside.insert("top", ["a", "b"])
+    s.tree("top", inside)
+    s
+}
+
+priv fn Stage.sized(mut s: Stage, w: u64, h: u64) {
+    let p = s.picture()
+    for i in 1..p.nodes.len() { if p.nodes[i].el == .Inside { assert s.deed(.Size { key: p.nodes[i].key, w, h }) is .Some(_) } }
+}
+
+test "components stand in each other, and their ids never collide" {
+    let s = three()
+    for p in s.pieces { assert faults(p.rt.p) == "" }
+    s.sized(300, 200)
+    let p = s.picture()
+    assert p.says("outer 0 1240 in s1/top") > 0 && p.says("a:at a:card:Card:card,wide") > 0 && p.says("a 0 card 300x200") > 0 && p.says("b 0 card 300x200") > 0
+    let keys: Map<u64, bool> = Map.new()
+    for i in 1..p.nodes.len() { assert !keys.contains(p.nodes[i].key); keys.insert(p.nodes[i].key, true) }
+    let acts: Vec<u64> = []
+    for i in 1..p.nodes.len() { if p.text(i, "pos") == "Same" { acts.push(p.does(i, "@click")) } }
+    assert acts.len() == 2 && acts[0] != acts[1] && p.commands.len() == 2
+    assert s.words(.Do { act: acts[1], given: [] }) == "Same"
+    assert s.deed(.Do { act: acts[1], given: [] }) == .Some("b") && s.deed(.Do { act: 12345, given: [] }) is .None
+    let q = s.picture()
+    assert q.says("a 0 card 300x200") > 0 && q.says("b 1 card 300x200") > 0
+    let seen = Picture.decode(p.encode())?
+    assert follow(mut seen, q) < 250
+    // Another size, another form, and what is around is told.
+    s.sized(600, 200)
+    let q = s.picture()
+    assert q.says("a 0 wide 600x200") > 0 && q.says("a:at a:wide:Card:card,wide") > 0
+    s.place("a", "elsewhere", "card")
+    assert s.dirty()
+    let q = s.picture()
+    assert q.says("a 0 card 600x200") > 0 && q.says("a:elsewhere:card:Card:card,wide") > 0 && !s.dirty()
+}
+
+test "what lies over the page is of one component, and its calls come back to it" {
+    let s = three()
+    let _ = s.wants()
+    let p = s.picture()
+    let opens: Vec<u64> = []
+    for i in 1..p.nodes.len() { if p.text(i, "pos") == "Open" { opens.push(p.does(i, "@click")) } }
+    assert s.deed(.Do { act: opens[0], given: [] }) == .Some("a") && s.deed(.Do { act: opens[1], given: [] }) == .Some("b")
+    let p = Picture.decode(s.picture().encode())?
+    assert p.overs.len() == 2 && p.text(p.overs[0], "pos") == "Side of a" && p.text(p.overs[1], "pos") == "Side of b"
+    assert s.deed(.Do { act: p.does(p.overs[1], "@close"), given: [] }) == .Some("b") && s.picture().overs.len() == 1
+    // The shortcut of b.
+    assert s.words(.Do { act: p.commands[1].act, given: [] }) == "Save" && s.deed(.Do { act: p.commands[1].act, given: [] }) == .Some("b")
+    let wants = s.wants()
+    assert wants.len() == 1
+    let (who, w) = wants[0]
+    assert who == "b"
+    if w is .Call { id, .. } { assert s.by_action(id); s.reply(id, .Ok("{\"result\":true}")); s.reply(id, .Ok("{}")) }
+    let p = s.picture()
+    assert p.notices.len() == 1 && p.notices[0].text == "Saved"
+    assert s.deed(.Dismiss { id: p.notices[0].id }) == .Some("b") && s.picture().notices.len() == 0
+    s.notify("Somebody else came in", "info")
+    let p = s.picture()
+    assert p.notices.len() == 1 && s.deed(.Dismiss { id: p.notices[0].id }) is .None && s.picture().notices.len() == 0
+    s.notify("again", "ok")
+    assert s.tick(NOW + 6000) && s.picture().notices.len() == 0
+}
+
+test "a component that is missing has a line in its place" {
+    let s = three()
+    s.missing("b", "hero_x has no component “card”", "at b", "card")
+    let p = s.picture()
+    assert p.says("hero_x has no component “card”") > 0 && p.says("a 0 page 1240x820") == 0 && s.state("b") == ""
+    s.drop("b")
+    let p = s.picture()
+    assert p.says("“b” is not here") > 0
+    s.put("b", open_texts([Text { path: "happ.otoml", text: "" }]), "x", "", "", "")
+    assert s.picture().says("This component has no page to show") > 0
+    // One that names itself ends too, and an empty stage says so.
+    let inside: Map<str, Vec<str>> = Map.new()
+    inside.insert("top", ["top", "a", "a"])
+    s.tree("top", inside)
+    assert s.picture().says("“top” stands somewhere else already") > 0
+    let none = Stage.new(NOW)
+    assert none.picture().says("There is nothing in this view") > 0
+}
+
+test "a component that goes lets go of its streams" {
+    let s = Stage.new(NOW)
+    s.put("t", folder_of("", "view main \"T\"\nTerminal \"sh\" wire=\"pty\"\n    on title: toast title\n"), "hero_proc", "", "", "")
+    s.tree("t", Map.new())
+    let wants = s.wants()
+    let (stream, attach): (u64, u64) = (0, 0)
+    for (_, w) in wants { match w { .Follow { id, .. } => stream = id, .Call { id, method, .. } => { assert method == "pty_attach"; attach = id }, _ => {} } }
+    assert stream > 0 && attach > 0
+    s.reply(attach, .Ok("{\"result\":{\"attachment_id\":\"at\",\"role\":\"writer\",\"applied_seq\":\"0\"}}"))
+    s.heard(stream, "pty.output", "{\"from\":\"0\",\"data_b64\":\"aGkgG1szMW1yZWQ=\"}")
+    let p = Picture.decode(s.picture().encode())?
+    let i: u64 = 0
+    for k in 1..p.nodes.len() { if p.nodes[k].el == .Terminal { i = k } }
+    assert p.h.json(p.syms, p.h.at(p.get(i, "screen"), 0)).starts_with("[0,3,\"hi \",2,3,\"red\"")
+    // What is typed goes in a call, that counts as a person's.
+    assert s.deed(.Keys { key: p.nodes[i].key, bytes: [97u8] }) == .Some("t") && s.deed(.Fits { key: p.nodes[i].key, cols: 100, rows: 30 }) == .Some("t")
+    let _ = s.tick(NOW + 100)
+    let said = ""
+    for (_, w) in s.wants() { if w is .Call { id, method, .. } { said.push("$method ${s.by_action(id)} ") } }
+    assert said == "pty_write true pty_resize false "
+    s.drop("t")
+    let wants = s.wants()
+    assert wants.len() == 1
+    let (_, w) = wants[0]
+    assert w == .Leave { id: stream }
+}
+
+test "what was forgotten is gone" {
+    let f = folder_of("", "view main \"T\"\nstate key: string = \"\"\nText \"x\"\nview two \"T\"\nstate a: string = \"\"\nText (\"two \" + a)\n")
+    let rt = Rt.new(move f.prog, "main?key=topsecret", NOW)
+    rt.expand()
+    rt.browse("two?a=b")
+    rt.expand()
+    rt.forget()
+    assert !rt.h.text.contains("topsecret") && rt.back.len() == 0 && rt.shown_all().contains("two b")
+}
+
+priv fn Rt.shown_all(rt: Rt) -> str { let out = ""; for i in 1..rt.nodes.len() { out.push(rt.text(i, "pos")) }; out }

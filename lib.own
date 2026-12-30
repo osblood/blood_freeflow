@@ -1,0 +1,4 @@
+# The libraries of this repo itself, in Git here. `make libs` does not take or change them.
+happ
+happ_draw
+router_client
