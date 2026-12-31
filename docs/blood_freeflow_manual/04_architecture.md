@@ -4,6 +4,14 @@
 
 Blood FreeFlow splits UI execution from UI painting across the Hero boundary. Components execute on the Hero where services and permissions live, while `hfreeflow_ui` stays a thin, responsive native renderer on your computer.
 
+## Domain Model & Hero Connection
+
+<!-- mdbooklet:image width="100%" align="center" caption="Blood FreeFlow domain model: a Hero holds spaces, each space holds sessions, and each session steps through live component views." -->
+![Blood FreeFlow Domain Model](images/01_model.svg)
+
+<!-- mdbooklet:image width="100%" align="center" caption="Window-to-Hero streaming connection: deeds travel to hfreeflow over hero_router and incremental picture diffs stream back over SSE." -->
+![Blood FreeFlow Window-to-Hero Connection](images/02_connection.svg)
+
 ## System Map
 
 The mind map below summarizes how the server, desktop window, shared `happ` engine, built-in layout happs, and RPC domains fit together.

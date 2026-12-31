@@ -1,1 +1,5 @@
-!!oschemas path:../../services/blood_freeflow/oschemas order:space,session name:'Service Schemas'
+# OSchema Binary RPC Contract
+
+Every space, session, view mutation, and SSE stream exposed by `hfreeflow --server` is defined in `services/blood_freeflow/oschemas/` and compiled into `server/gen/` by `hoschema`. The vector diagrams below are rendered directly from the live `.oschema` files at build time across both domains (`space` and `session`).
+
+!!oschemas path:../../services/blood_freeflow/oschemas order:space,session name:'OSchema Contract'

@@ -25,6 +25,9 @@ When you open `hfreeflow_ui`, the home screen groups your spaces under each Hero
 <!-- mdbooklet:image width="100%" align="center" caption="The Blood FreeFlow home screen listing spaces across multiple Heroes, including quick creation and install status." -->
 ![Blood FreeFlow home screen across Heroes](img/01_home_heroes_spaces.png)
 
+<!-- mdbooklet:image width="100%" align="center" caption="Blood FreeFlow home screen in Dark appearance — theme preference is shared across all Hero Blood windows." -->
+![Blood FreeFlow home screen in Dark appearance](img/08_home_dark.png)
+
 ## Live Multi-Component Workspaces
 
 Inside a space, FreeFlow lets you combine components from different Hero services in a single window without frames or visual clutter. In the example below, the **Free** layout displays live data from `hero_router`, `hero_proc`, and `hero_planner` simultaneously, while the minimal top bar provides navigation (`Back` / `Forward`), **Keep as start**, link sharing, layout switching, and **Add**.
