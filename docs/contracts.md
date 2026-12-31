@@ -220,3 +220,55 @@ By the window, later. These are there too:
 ## The window is a happ too
 
 The screens of `hfreeflow_ui` are hview, in `ui/happ/`. The window runs them itself, and `Inside "session"` is where the picture of the Hero goes. So there is one way to draw. What these screens ask of the service `here` is answered by the window: what is installed, signing in, the list of Heroes, links.
+
+## The look (step 1b)
+
+What it does for a person: `blood_freeflow_specs/10_the_look.md`.
+
+### New in hview, made by the engine
+
+| Written | Does |
+|---|---|
+| `Ground kind="currents" tone="jade"` | the living background. As large as its place, takes no press, stands still with "reduce motion" and when the window is hidden. `kind`: currents, stream, none. `quiet=true`: weaker, behind a screen with much on it. `points=[{x, y}]`: where the lines of the stream run through, in points |
+| `accent="ember"` on a container | everything in it has this accent, also what stands in an `Inside` |
+| a tone as a color | `jade`, `amethyst`, `ember`, `ice`, `rose`, and each with `_soft`, `_line`, `_ink`: right by day and by night. `bg`, `color`, `border` and `tone` of `Icon` take them. Unknown ones are the accent |
+| `Disc tone="jade" strong=true` | a circle as wide as its place, clear in the middle and fuller to its rim. `strong`: the one in the middle. `on click`. Where circles overlap, the press and the pointer mean the one whose middle is nearest, as a part of its size |
+| `glide=true` on a child of a `Stack` with `x= y=` | with a new place or size it moves there in half a second. A new one comes in, and one that goes fades. It is the same one when its `key` is the same |
+| `surface="glass"` | the glass of the input: light through it, and a soft shadow |
+| `movable`, `resizable`, `closable` on any child of a `Stack` | as on `Inside`, with the same events |
+| `carry="hero_planner/board"` on a `Box` or `Row` | it can be dragged away. `carry_name=` and `carry_icon=`: what hangs on the pointer |
+| `on dropped:` on a `Stack`, `Box` or `Inside` | `what`, and `x`, `y` as parts of it, 0 to 1. While something is carried over it, it shows a fine grid |
+| `raisable=true` on `Inside`, with `on raised:` | the small bar above it has a button to bring it to the front |
+
+Colors, letters, distances and shadows are those of the design page. They stand in one place, `happ_draw` for what the engine draws and `ui/look.blood` for the theme.
+
+### New in the service
+
+- `Theme` has `ground: str` (currents, stream, "" is currents), and `color` may be the name of a tone.
+- `Space` has `root: bool`. `space_root() -> Space` gives the directory, and makes it at the first call. `space_mine` leaves it out. Every admin of the Hero is admin of it.
+- `SpaceCreateReq` has `access?` and `start?`, `SpaceUpdateReq` has `access?` (needs admin) and `start?`. There is always an admin left.
+- Layouts: `blood_freeflow/side`, `stage`, `top`, `even`, `free`. `rows` and `sidebar` go on working and are not offered. In all of them the order in which things stand counts. A place in the words of *free* stays kept when the layout changes.
+- `blood_freeflow/spaces` and `blood_freeflow/heroes` are components of every space, without a choice of services.
+- A component leads the window somewhere with `open "freeflow:go/.."`: `space/<sid>`, `hero/<key>`, `new`, `me`, and `earlier/<sid>`, `edit/<sid>`. It goes the way of `window.do` with `open`. The window accepts these from a session, and nothing else that begins with `freeflow:`.
+
+Domain `hero`:
+
+```
+HeroPeer = { key: str, name: str, description: str, may: str }   # may: what this Hero may do there: admin | use | none | ""
+HeroCard = { key: str, name: str, description: str, icon: str, color: str
+             shows: str                # nobody | members | everyone
+             open: bool                # whether the caller may open the directory
+             listed: bool              # whether `heroes` may be seen by the caller
+             heroes: [HeroPeer] }
+hero_card()                  -> HeroCard   @readonly
+hero_look(path: [str])       -> HeroCard   @readonly   # the card of the last key, asked from Hero to Hero, each time only what is shown to everyone. At most 6
+hero_change(shows: str)      -> HeroCard              # needs admin
+```
+
+`hero_card` and `hero_look` answer everybody who gets as far as this service; all else stays for the admins of the Hero. To someone who may not open the directory, `hero_card` gives only the key, unless `shows` is everyone.
+
+### The window
+
+- `here.heroes.around(path)` gives what lies around the one in the middle. It asks that Hero itself when this computer knows it, else through the way that one came, with `hero_look`. Only `Visit` puts a Hero in the list of this computer.
+- More than eight around one: seven, and a petal that shows the next ones.
+- The geometry of the flower is one table for one to eight petals, the same in the window and in `blood_freeflow/heroes`.
