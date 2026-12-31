@@ -26,6 +26,15 @@ status       = "ok"
 content_type = "hero_doc"
 dependencies = []
 
+[[content]]
+name         = "blood_freeflow_manual"
+path         = "docs/blood_freeflow_manual"
+display      = "Blood FreeFlow Manual"
+description  = "Illustrated end-user manual for Blood FreeFlow spaces, sessions, layouts, and operations."
+status       = "ok"
+content_type = "hero_doc"
+dependencies = []
+
 [[services]]
 name = "blood_freeflow"
 path = "services/blood_freeflow"

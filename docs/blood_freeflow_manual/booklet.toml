@@ -1,0 +1,6 @@
+title    = "Blood FreeFlow Manual"
+subtitle = "End-user guide to spaces, sessions, layouts, and native Hero workspaces"
+author   = "Hero Engineering"
+date     = "2026"
+template = "clean-eu"
+formats  = ["pdf", "ebook"]

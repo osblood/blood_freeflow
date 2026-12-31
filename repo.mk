@@ -23,3 +23,11 @@ app-test: app ## The window on the service that runs here, about a minute: make 
 ifneq ($(wildcard ui/package.blood),)
 install: install-app
 endif
+
+##@ Docs
+.PHONY: docs-check docs-build
+docs-check: ## Check manual chapter order and structure
+	@hdocs check docs/blood_freeflow_manual
+
+docs-build: ## Build the Blood FreeFlow manual (PDF + ebook)
+	@hdocs build docs/blood_freeflow_manual --strict
