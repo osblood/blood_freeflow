@@ -5,7 +5,7 @@ pub const VERSION: str = "0.1.0"
 
 priv const MORE: str = "
   freeflow:LINK        open this view, or this step of a session
-  --light | --dark     instead of what this computer has
+  --light | --dark     for this window, instead of what all windows are
   --as KEY             with --debug only: the home screen of this person, without a password.
                        Nothing goes to the ledger from such a window"
 
@@ -21,10 +21,10 @@ pub fn main() -> u8 {
         let mind = Mind { here: here.clone(), kept: move kept, note }
         for a in args { if a.lower().starts_with("freeflow:") { mind.link = a.clone() } }
         if args.contains("--debug") && word_after(args, "--as") is .Some(key) { mind.trial = true; mind.who = .Some(Person { key: key.lower(), name: "Test" }) }
-        let dark = if args.contains("--light") { false } else { args.contains("--dark") || is_dark() }
+        let shade = command_line.Shade.of(args)
         // Before the first task: one that was made earlier is ended by a signal, and all with it.
         let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
-        let code = run(move mind, dark, watch)
+        let code = run(move mind, move shade, watch)
         std.sys.Signals.close(move watch) ?? ()
         code
     }
