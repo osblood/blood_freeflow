@@ -58,7 +58,7 @@ priv fn type_in(mut r: Run, mut first: Map<str, str>, text: str, now: i64) needs
 }
 
 test "only what changes the view is a step: not what fetches again, not a timer, not typing" {
-    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(NAME, 0), Quiet } {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Live, sql.sqlite.Memory, store.Place.Is(NAME, 0), Quiet } {
         let r = begun()?
         let first: Map<str, str> = Map.new()
         assert pass(mut r, mut first, [], NOW)? == ["item_list"]
@@ -80,7 +80,7 @@ test "only what changes the view is a step: not what fetches again, not a timer,
 }
 
 test "a second press does not take the answer of the first" {
-    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(NAME, 0), Quiet } {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Live, sql.sqlite.Memory, store.Place.Is(NAME, 0), Quiet } {
         let r = begun()?
         let first: Map<str, str> = Map.new()
         let _ = pass(mut r, mut first, [], NOW)?
@@ -96,7 +96,7 @@ test "a second press does not take the answer of the first" {
 }
 
 test "what was typed is kept with the session, and goes when a step has it or another one is shown" {
-    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(NAME, 0), Quiet } {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Live, sql.sqlite.Memory, store.Place.Is(NAME, 0), Quiet } {
         let r = begun()?
         let first: Map<str, str> = Map.new()
         let _ = pass(mut r, mut first, [], NOW)?

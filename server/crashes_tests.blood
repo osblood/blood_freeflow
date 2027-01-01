@@ -15,7 +15,7 @@ priv fn some_sessions(count: u64) -> Vec<str> needs { sql.Db, store.Place, std.s
 priv fn crashes(sid: str) -> u64 needs { sql.Db, store.Place } fails { rpcbin.Fault } { store.get<KeptSession>(sid)?.crashes }
 
 test "the session that was at work is counted, and not the others; the second time it is closed" {
-    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(NAME, 0) } {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Live, sql.sqlite.Memory, store.Place.Is(NAME, 0) } {
         let s = some_sessions(2)?
         count_crash("${s[0]}\n$WHEN\n${s[0]} ${s[1]}\n", WHEN + 5000)
         assert crashes(s[0])? == 1 && crashes(s[1])? == 0 && why_closed(store.get<KeptSession>(s[0])?)? is .None
@@ -32,7 +32,7 @@ test "the session that was at work is counted, and not the others; the second ti
 }
 
 test "a normal stop is no crash, and one that nobody was at work in counts for all that ran, when it comes soon again" {
-    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, sql.sqlite.Memory, store.Place.Is(NAME, 0) } {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Live, sql.sqlite.Memory, store.Place.Is(NAME, 0) } {
         let s = some_sessions(2)?
         for text in ["", "\n", "\n$WHEN\n\n", "999999\n$WHEN\n999999\n"] { count_crash(text, WHEN + 5000) }
         assert crashes(s[0])? == 0 && crashes(s[1])? == 0

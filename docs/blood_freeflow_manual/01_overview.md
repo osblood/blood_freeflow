@@ -2,6 +2,8 @@
 
 Blood FreeFlow is a native workspace environment for working with your Heroes. Instead of hunting through browser tabs or separate dashboards, you open a **space** on any Hero, place live **components** from its services side by side, and move through your work as a sequence of reversible **sessions**.
 
+> **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. `hfreeflow` is one of them.
+
 Everything renders natively in Blood using `BloodHeroUI`—no browser engine, no HTML, and no web server overhead. Your Heroes keep every space, session, and component state so you can close the window on one computer and pick up right where you left off on another.
 
 ## Core Concepts

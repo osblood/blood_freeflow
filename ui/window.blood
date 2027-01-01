@@ -79,7 +79,7 @@ priv fn ahead_of_utc() -> i64 needs { std.sys.Process } {
 
 /// Opens the window, and returns when it closes.
 pub fn run(move first: Mind, move shade: command_line.Shade, watch: std.sys.SignalWatcher) -> u8
-    needs { ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Process, std.tasks.Tasks }
+    needs { std.os.Libc, ui.WindowHost, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Process, std.tasks.Tasks }
 {
     let here = first.here.clone()
     let dark = shade.dark

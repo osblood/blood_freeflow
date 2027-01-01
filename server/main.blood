@@ -27,7 +27,7 @@ priv layer App: rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, Happs
 
 /// The server, with the tasks that make calls, follow streams and keep time.
 priv fn run(server: rpcbin.Server) -> u8
-    needs { Trace, sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { std.os.Libc, Trace, sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     let watch = rpcbin.stop_signals()?
@@ -53,7 +53,7 @@ priv fn run(server: rpcbin.Server) -> u8
 
 /// All of it as params: a layer may not hold a local.
 priv fn serve_with(server: rpcbin.Server, socket: str, bus: rpcbin.Bus, state: std.sync.Mutex<rpcbin.BusState>, all: std.sync.Mutex<AllRuns>, library: std.sync.Mutex<Library>, live: std.sync.Mutex<Set<str>>, jobs: std.sync.Channel<Job>, follows: std.sync.Channel<Stream>, news: std.sync.Channel<News>, watch: std.sys.SignalWatcher) -> u8
-    needs { Trace, sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { std.os.Libc, Trace, sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 {
     provide { rpcbin.Live.On(bus.state, bus.due), Happs.Live(socket, server.carried, library) } { provide { Runs.On(all, jobs, follows, news, live) } {
         let over = std.sync.Atomic.new(false)
@@ -83,13 +83,13 @@ priv fn serve_with(server: rpcbin.Server, socket: str, bus: rpcbin.Bus, state: s
 
 /// A layer may not hold a local, so these are params.
 priv fn with_record(server: rpcbin.Server, fd: std.os.Fd, now: std.sync.Mutex<Record>) -> u8
-    needs { sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { std.os.Libc, sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
     fails { std.sys.IoError }
 { provide { Trace.At(fd, now) } { run(server)? } }
 
 /// Runs it with the record of which session is at work, after it counted what the last run left there.
 priv fn traced(server: rpcbin.Server, file: str) -> u8
-    needs { sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { std.os.Libc, sql.Db, sql.sqlite.Sqlite, store.Place, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     let fd = std.sys.Fs.open(file, .ReadWriteCreate)?
@@ -108,7 +108,7 @@ priv fn traced(server: rpcbin.Server, file: str) -> u8
 
 /// `--server`: opens the rows and serves until it is told to stop.
 priv fn serve_as(name: str, file: str, about: command_line.About) -> u8
-    needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 {
     let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(name), carried: about.carried.clone() }
     try {
@@ -131,7 +131,7 @@ priv fn usual_file() -> str needs { std.sys.Env, std.sys.Fs } {
     "$folder/$NAME.sqlite"
 }
 
-pub fn run_main() -> u8 needs { std.sys.Host, std.tasks.Tasks, Inside, Allocator } {
+pub fn run_main() -> u8 needs { std.os.Libc, std.sys.Host, std.tasks.Tasks, Inside, Allocator } {
     let args = std.os.args()
     // All of services/blood_freeflow is in this program: see gen/carried.blood.
     let about = about(carried())
