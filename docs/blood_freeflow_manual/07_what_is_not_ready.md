@@ -15,6 +15,6 @@ So today:
 - **Only admins of a Hero can use Freeflow on it.** Others are refused.
 - **A space is only for who made it.** You cannot add another person to a space or a session. A link does not help: the Hero refuses others.
 - **A space belongs to one Hero.** You cannot put a component of another Hero in it.
-- **How a component looks is up to its service.** Not every service has components, and not every one is made for a small form.
+- **How a component looks is up to its service.** Not every service has components. Those that are there are whole pages of an app: none has a small form, such as a card or a row, yet.
 
 The list of what must be true before the first step is done is still open. It is in the book with the specifications, on the page *Step 1: Spaces*.

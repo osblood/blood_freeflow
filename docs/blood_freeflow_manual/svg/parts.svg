@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" width="960" height="560" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" role="img" aria-label="The window on your computer shows a space. Freeflow on your Hero keeps the space and runs its components. Each component calls its own service">
+<defs><marker id="r" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#ff4258"/></marker><marker id="d" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#c9c3bc"/></marker></defs>
+<rect width="960" height="560" fill="#0a0a0a"/>
+<rect x="20" y="20" width="197" height="24" fill="#ff4258"/>
+<text x="28" y="37" font-size="14" fill="#0a0a0a" font-weight="600">ANY COMPUTER OF YOURS</text>
+<rect x="20" y="54" width="440" height="62" rx="6" fill="#161413" stroke="#ff4258" stroke-width="2"/>
+<text x="32" y="79" font-size="15" fill="#f4f1ee" font-weight="600">The window: hfreeflow_ui</text>
+<text x="32" y="102" font-size="13" fill="#c9c3bc">shows a space, sends what you press</text>
+<rect x="500" y="54" width="440" height="62" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="512" y="79" font-size="15" fill="#f4f1ee" font-weight="600">hero_router</text>
+<text x="512" y="102" font-size="13" fill="#c9c3bc">holds your key, knows your Heroes</text>
+<polyline points="460,85 498,85" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<polyline points="720,116 720,166" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<rect x="20" y="134" width="93" height="24" fill="#ff4258"/>
+<text x="28" y="151" font-size="14" fill="#0a0a0a" font-weight="600">YOUR HERO</text>
+<rect x="20" y="168" width="920" height="372" rx="10" fill="none" stroke="#ff4258" stroke-width="2"/>
+<rect x="40" y="186" width="880" height="62" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="52" y="211" font-size="15" fill="#f4f1ee" font-weight="600">hero_router</text>
+<text x="52" y="234" font-size="13" fill="#c9c3bc">says who is calling</text>
+<polyline points="480,248 480,274" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<rect x="40" y="276" width="590" height="82" rx="6" fill="#161413" stroke="#ff4258" stroke-width="2"/>
+<text x="52" y="301" font-size="15" fill="#f4f1ee" font-weight="600">Freeflow: hfreeflow</text>
+<text x="52" y="324" font-size="13" fill="#c9c3bc">keeps your spaces and each step that you do</text>
+<text x="52" y="344" font-size="13" fill="#c9c3bc">runs the components, and tells every window what changed</text>
+<rect x="670" y="276" width="250" height="82" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="682" y="301" font-size="15" fill="#f4f1ee" font-weight="600">One SQLite file</text>
+<text x="682" y="324" font-size="13" fill="#c9c3bc">spaces, sessions, steps</text>
+<polyline points="630,317 668,317" fill="none" stroke="#c9c3bc" stroke-width="2" marker-end="url(#d)"/>
+<text x="40" y="392" font-size="14" fill="#c9c3bc">A space for the house, with three components:</text>
+<polyline points="170,400 170,424" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<polyline points="480,400 480,424" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<polyline points="790,400 790,424" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<rect x="40" y="426" width="260" height="94" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="52" y="451" font-size="15" fill="#f4f1ee" font-weight="600">The planner</text>
+<text x="52" y="474" font-size="13" fill="#c9c3bc">open at your to-dos</text>
+<rect x="350" y="426" width="260" height="94" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="362" y="451" font-size="15" fill="#f4f1ee" font-weight="600">Business</text>
+<text x="362" y="474" font-size="13" fill="#c9c3bc">open at your bills</text>
+<rect x="660" y="426" width="260" height="94" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="672" y="451" font-size="15" fill="#f4f1ee" font-weight="600">Another service</text>
+<text x="672" y="474" font-size="13" fill="#c9c3bc">when you chose it</text>
+<text x="672" y="494" font-size="13" fill="#c9c3bc">for this space</text>
+</svg>

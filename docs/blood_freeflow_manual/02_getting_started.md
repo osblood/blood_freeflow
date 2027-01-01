@@ -52,9 +52,9 @@ When the Hero says "Freeflow is not on this Hero yet", press **Install**. Only a
 
 ## 3. Add components
 
-A new space is empty. Press **Add**, and click what you need. Some components have more than one form: a card, a row, a column or a page. Press the form to choose it.
+A new space is empty. Press **Add**, and click what you need. Today each component is the whole page of an app. A service can also offer small forms of it: a card, a row or a column. Then you press the form that you want. None of our services offers them yet.
 
-<!-- mdbooklet:image width="100%" align="center" caption="Add: the components of the services that you chose." -->
+<!-- mdbooklet:image width="100%" align="center" caption="Add, with examples of components that have small forms. Our services do not have these yet." -->
 ![The list of components to add](img/03_add_components.png)
 
 ## 4. Keep it
