@@ -1,56 +1,47 @@
-# Overview and Capabilities
+# What Freeflow is
 
-Blood FreeFlow is a native workspace environment for working with your Heroes. Instead of hunting through browser tabs or separate dashboards, you open a **space** on any Hero, place live **components** from its services side by side, and move through your work as a sequence of reversible **sessions**.
+**In Freeflow you make a space for each thing that you do, and put in it only what you need there.** When you come back, it is as you left it.
 
 > **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. `hfreeflow` is one of them.
 
-Everything renders natively in Blood using `BloodHeroUI`—no browser engine, no HTML, and no web server overhead. Your Heroes keep every space, session, and component state so you can close the window on one computer and pick up right where you left off on another.
+Say that you repair a house. You need the to-do list and the bills. You do not need forty apps. So you make a space for the house, and put those two in it.
 
-## Core Concepts
-
-FreeFlow is built around five simple concepts that cover every workflow:
+## The words
 
 <!-- mdbooklet:avoid-break-start -->
-| Concept | Role in FreeFlow |
+| Word | What it is |
 |---|---|
-| **Hero** | The node that stores your spaces, runs your services, and executes component actions. |
-| **Space** | A named context (such as *Operations* or *House by the lake*) with a description, allowed services, icon/color theme, access list, and starting view. |
-| **Session** | One journey through a space—recorded as a timeline of steps with Back, Forward, and resume support. |
-| **Component** | Any live UI element provided by a Hero service (a router overview, process monitor, planner, or layout container). |
-| **Agent** | A space-aware assistant backed by `hero_reflex` that turns plain-language requests into typed service flows and view updates. |
+| **Hero** | a computer that keeps your spaces and runs your services. It can be the one in front of you, or another |
+| **Service** | an app that runs on a Hero, such as the planner |
+| **Space** | a place for one thing that you do, with a name, an icon, and the services that it works with |
+| **Component** | a part of a service that you put in a space, such as a list or a board |
+| **Session** | one visit to a space. Each thing that you do in it is a step, and you can go back |
 <!-- mdbooklet:avoid-break-end -->
 
-## Your Home Across Heroes
+## Your Heroes
 
-When you open `hfreeflow_ui`, the home screen groups your spaces under each Hero you have connected. Each Hero card immediately reports its status: ready spaces you can open in one click, a **New space** card, or clear recovery prompts if FreeFlow is not yet installed or the Hero is temporarily unreachable.
+The first screen shows your Heroes, each with its spaces. Click a space to open it.
 
-<!-- mdbooklet:image width="100%" align="center" caption="The Blood FreeFlow home screen listing spaces across multiple Heroes, including quick creation and install status." -->
-![Blood FreeFlow home screen across Heroes](img/01_home_heroes_spaces.png)
+<!-- mdbooklet:image width="100%" align="center" caption="The first screen: your Heroes, each with its spaces." -->
+![The first screen, with Heroes and their spaces](img/01_home_heroes_spaces.png)
 
-<!-- mdbooklet:image width="100%" align="center" caption="Blood FreeFlow home screen in Dark appearance — theme preference is shared across all Hero Blood windows." -->
-![Blood FreeFlow home screen in Dark appearance](img/08_home_dark.png)
+<!-- mdbooklet:image width="100%" align="center" caption="The same screen, dark." -->
+![The first screen, dark](img/08_home_dark.png)
 
-## Live Multi-Component Workspaces
+## A space
 
-Inside a space, FreeFlow lets you combine components from different Hero services in a single window without frames or visual clutter. In the example below, the **Free** layout displays live data from `hero_router`, `hero_proc`, and `hero_planner` simultaneously, while the minimal top bar provides navigation (`Back` / `Forward`), **Keep as start**, link sharing, layout switching, and **Add**.
+In a space the components stand beside each other, and each is live. At the top is a small bar, and nothing else.
 
-<!-- mdbooklet:image width="100%" align="center" caption="A live Operations space in the Free layout combining Router, Processes, and Planner components side by side." -->
-![Live Free layout with three Hero components](img/04_layout_free.png)
+<!-- mdbooklet:image width="100%" align="center" caption="A space with three components of three services." -->
+![A space with three components](img/04_layout_free.png)
 
-## Two Native Programs
+## Two apps
 
-Blood FreeFlow separates workspace execution from window rendering into two lightweight binaries:
-
-<!-- mdbooklet:avoid-break-start -->
-| Program | Runs On | Responsibility |
+| App | Where | What it does |
 |---|---|---|
-| `hfreeflow` | Every Hero | Stores spaces and sessions in SQLite, runs views on a server `Stage`, enforces access, and streams updates. |
-| `hfreeflow_ui` | Desktop | Signs in via local `hero_router`, displays Heroes and spaces, paints native UI, and sends interactions. |
-<!-- mdbooklet:avoid-break-end -->
+| `hfreeflow_ui` | on your computer | the window |
+| `hfreeflow` | on each Hero | keeps your spaces and sessions, and runs the components |
 
-## Why Native FreeFlow Feels Different
+All is kept on the Hero, and not in the window. So you can close the window here, and go on at another computer.
 
-- **App-like focus, not scrolling pages.** The workspace fills the window; long lists scroll inside their own component.
-- **Explicit and predictable.** Nothing connects or changes behind your back—you choose your Heroes and services.
-- **Server state with local speed.** Typing, scrolling, and drag previews respond immediately while actions sync via the Hero.
-- **Portable layouts.** Built-in layouts (`free`, `rows`, `sidebar`) are standard `.hview` happs bundled inside `hfreeflow`.
+Freeflow is made in four steps, and this is the first one. What is not there yet is in [What is not ready](07_what_is_not_ready.md).

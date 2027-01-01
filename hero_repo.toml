@@ -29,8 +29,8 @@ dependencies = []
 [[content]]
 name         = "blood_freeflow_manual"
 path         = "docs/blood_freeflow_manual"
-display      = "Blood FreeFlow Manual"
-description  = "Illustrated end-user manual for Blood FreeFlow spaces, sessions, layouts, and operations."
+display      = "Blood Freeflow Manual"
+description  = "For who uses Freeflow: how to start, spaces and sessions, the commands, and what does not work yet."
 status       = "ok"
 content_type = "hero_doc"
 dependencies = []
