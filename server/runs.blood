@@ -53,6 +53,8 @@ pub service Runs {
     fn looks(sid: str) -> freeflow.space.Component fails { rpcbin.Fault }
     /// The topic for one more window.
     fn watch(sid: str, who: rpcbin.SessionInfo) -> str fails { rpcbin.Fault }
+    /// How many sessions run. One that nobody looks at is put away after a minute.
+    fn open() -> u64
     /// Ends a session for all windows.
     fn stop(sid: str, why: str)
     /// The space got another start or other services.
@@ -158,6 +160,7 @@ pub layer Runs.On(all: std.sync.Mutex<AllRuns>, jobs: std.sync.Channel<Job>, fol
         let _ = news.send(.Look)
         topic
     }
+    fn open() -> u64 { all.with { mut a => a.runs.len() } }
     fn stop(sid: str, why: str) {
         let gone = all.with { mut a => let gone = a.runs.remove(sid); Trace.running(a.runs.keys()); gone }
         if gone is .Some(r) { put_down(r, live, why) }

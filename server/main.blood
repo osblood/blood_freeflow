@@ -23,6 +23,10 @@ priv layer App: rpcbin.Handler needs { sql.Db, store.Place, std.sys.Clock, Happs
         may_use(who)?
         provide { rpcbin.Caller.Is(who) } { provide { freeflow.space.SpaceApi.Live, freeflow.session.SessionApi.Live } { rpc_follow(index, who, query)? } }
     }
+    fn rest() -> rpcbin.Resting {
+        let n = Runs.open()
+        rpcbin.Resting { busy: if n == 0 { [] } else if n == 1 { ["1 session is open"] } else { ["$n sessions are open"] } }
+    }
 }
 
 /// The server, with the tasks that make calls, follow streams and keep time.
