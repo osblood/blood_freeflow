@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Pictures of the three layouts with real components of the services that run here: target/pictures/*.png.
-First `make run`, and: ../blood_lib/scripts/build_window.py freeflow_pictures.main target/freeflow_pictures"""
+First `make run`, and: hlab window freeflow_pictures.main target/freeflow_pictures"""
 import http.client, json, os, pathlib, re, socket, subprocess, time
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
