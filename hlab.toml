@@ -1,0 +1,18 @@
+# What is in this repo. hlab has the rules: `hlab make` lists what it can do here.
+# blood_freeflow: the programs are hfreeflow (the service, which keeps the name blood_freeflow, from server/)
+# and hfreeflow_ui (the window, from ui/).
+
+[[program]]
+name = "hfreeflow"
+dir = "server"
+
+[[program]]
+name = "hfreeflow_ui"
+dir = "ui"
+kind = "window"
+
+[[task]]
+name = "app-test"
+line = "The window on the service that runs here, about a minute: make app-test PICTURES=<folder>"
+after = ["app"]
+run = [["scripts/app_test.sh"]]
